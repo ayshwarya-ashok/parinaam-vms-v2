@@ -1,6 +1,8 @@
 # apps/web — React 18 + MUI SPA
 
-Vite dev server in Docker (`:5174`), hot-reloading from the bind-mounted source. Every route is
+Vite dev server in Docker (`:5174`), hot-reloading from the bind-mounted source; normally
+reached through **Caddy on :8090** (one origin for app + API — `VITE_API_BASE_URL` is the
+relative `/api/v1`, and the dev server itself proxies `/api` so direct :5174 works too). Every route is
 a real screen — the last stub was removed in the post-MVP rounds.
 
 ## Layout
@@ -9,7 +11,8 @@ a real screen — the last stub was removed in the post-MVP rounds.
 public/               parinaam-logo(.svg|-dark.svg|.png|-dark.png), favicon.svg — one source mark
 src/
   main.tsx            entry; Providers wrap theme, query client, snackbars, auth, error boundary
-  theme/              the design tokens (ink/accent/mint/cream) lifted from the prototype —
+  theme/              the design tokens — the brand palette derived from parinaam-logo.svg
+                      (docs/10-brand-palette.md); toast styling is exempt by decision —
                       NOTE: sx numeric borderRadius MULTIPLIES shape.borderRadius (3)
   api/                typed hooks per domain (client.ts holds the axios instance +
                       silent-refresh interceptor; link.ts is the bare client for token forms)
@@ -23,9 +26,15 @@ src/
     layouts/          AppLayout: app bar (hamburger below the breakpoint), sticky crumbs
   components/         PageShell, FilterBar, StatusPill, StatTile, SortableTable, ConfirmDialog…
   pages/
-    admin/            directory, programs tree, trainings, field execution, session record,
-                      recognition, metrics (lazy-loaded — the only chart.js consumer), reports
-    volunteer/        dashboard, browse/enroll, calendar, trainings, certificates, feedback
+    admin/            directory (bulk invites, welcome-back re-send), programs tree,
+                      communities, trainings, field execution, session record (phases
+                      panel, visit log, pre-session email re-send, sponsor pack),
+                      recognition (memento note at issue), metrics (lazy-loaded — the
+                      only chart.js consumer), reports (annual calendar export)
+    volunteer/        dashboard (incl. phase-lead responsibilities), browse/enroll with
+                      Upcoming | Completed views, session detail (phase board + partner-lead
+                      marking), calendar, trainings, certificates, feedback (with
+                      photo upload — EXIF stripped server-side)
     public/           impact page (the site root), tokenized attendance/report forms
 ```
 
@@ -56,6 +65,7 @@ docker compose exec web npx tsc --noEmit     # typecheck (no test runner is wire
 docker compose logs web --tail 20            # vite output / HMR errors
 ```
 
-The visual language (tokens, radii, pill buttons) is the prototype's — see
-`docs/01-design-document.md` §8. UI conventions established post-MVP are listed at the end of
+The layout language (radii, pill buttons, spacing) is the prototype's (`docs/01` §8); the
+**colors are the logo-derived brand palette** (`docs/10-brand-palette.md`, applied app-wide
+with toasts exempt). UI conventions established post-MVP are listed at the end of
 `docs/07-post-mvp-refinements.md`.

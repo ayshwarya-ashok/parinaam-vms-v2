@@ -23,17 +23,16 @@ import axios from 'axios';
 import { API_BASE_URL, api, asApiError } from '@/api/client';
 import { useAuth } from '@/app/auth';
 import {
+  emailError,
   firstProblem,
   phoneForApi,
   validateProfile,
   type ProfileErrors,
+  AGE_GROUPS,
 } from '@/app/validation';
 import { tokens } from '@/theme';
-
-interface OrganizationOption {
-  id: string;
-  name: string;
-}
+import { PasswordField } from '@/components/PasswordField';
+import { StateCityFields } from '@/components/StateCityFields';
 
 type ReferenceOptions = Record<string, Array<{ code: string; label: string }>>;
 
@@ -43,7 +42,6 @@ interface RegistrationCredentials {
   password: string;
 }
 
-const TODAY = new Date().toISOString().slice(0, 10);
 
 /**
  * Volunteer registration — the account and the profile, submitted together.
@@ -69,46 +67,91 @@ export function Register() {
     firstName: '',
     lastName: '',
     gender: '',
-    dateOfBirth: '',
+    ageGroup: '',
     city: '',
     state: '',
     phone: '',
     category: 'Individual' as 'Individual' | 'CSR',
-    organizationId: '',
-    occupation: '',
+    subCategory: '' as '' | 'Student',
+    institution: '',
+    // CSR organization: a fixed partner list plus Other → free text (Round 44).
+    organizationChoice: '',
+    organizationOther: '',
+    // Occupation: dropdown plus Other → free text; optional.
+    occupationChoice: '',
+    occupationOther: '',
+    referralSource: '',
     skills: '',
     languages: [] as string[],
     areasOfInterest: [] as string[],
-    availability: [] as string[],
+    // "How often would you like to volunteer?" — a single choice; "other"
+    // opens a free-text field whose value is what gets stored.
+    availability: '',
+    availabilityOther: '',
     availabilityNotes: '',
     complianceRead: false,
   });
+  // The shared-link flow: no session, no hand-over from the landing page —
+  // the page carries its own account fields and registers in one step.
+  const [account, setAccount] = useState({ email: '', password: '', confirm: '' });
   const [error, setError] = useState<string | null>(null);
   const [problems, setProblems] = useState<ProfileErrors>({});
   const [busy, setBusy] = useState(false);
-
-  // Both lists are public: the form must render before an account exists, so
-  // these use a bare client with no auth interceptor attached.
-  const { data: organizations = [] } = useQuery({
-    queryKey: ['public-organizations'],
-    queryFn: async () =>
-      (await axios.get<OrganizationOption[]>(`${API_BASE_URL}/organizations`)).data,
-  });
+  // Submission succeeded: show the thank-you screen instead of the form.
+  const [registered, setRegistered] = useState(false);
   const { data: options = {} } = useQuery({
     queryKey: ['reference-values'],
     queryFn: async () => (await axios.get<ReferenceOptions>(`${API_BASE_URL}/reference-values`)).data,
     staleTime: 10 * 60_000,
   });
 
-  // Already signed in with a profile? This page is finished with you.
-  if (status === 'authenticated' && user?.profileComplete) {
+  // Already signed in with a profile? This page is finished with you — unless
+  // the profile was completed HERE just now, in which case the thank-you
+  // screen below owns the moment.
+  if (!registered && status === 'authenticated' && user?.profileComplete) {
     return <Navigate to="/app/dashboard" replace />;
   }
-  // Arriving without credentials and without a session means a refresh or a
-  // deep link. Nothing was created, so send them back to the start.
-  if (status !== 'authenticated' && !credentials) {
-    return <Navigate to="/login" replace />;
+  // The post-submission thank-you (Round 44). "Register someone else" signs
+  // this fresh session out and reloads a clean form — the common case is one
+  // household registering several people from the same device.
+  if (registered) {
+    return (
+      <Container maxWidth="sm" sx={{ minHeight: '100vh', display: 'flex', alignItems: 'center' }}>
+        <Paper variant="outlined" sx={{ p: { xs: 3, md: 5 }, borderRadius: 4, width: '100%', textAlign: 'left' }}>
+          <Box component="img" src="/parinaam-logo.svg" alt="Parinaam" sx={{ height: 48, display: 'block', mb: 2 }} />
+          <Typography variant="h3" sx={{ mb: 2 }}>
+            Thank you! 💙
+          </Typography>
+          <Typography sx={{ fontSize: '1.05rem', lineHeight: 1.7, color: 'text.secondary', mb: 3 }}>
+            Thank you for registering. Our team will review your details and get in touch with
+            you. We thank you for being a Goodheart.
+          </Typography>
+          <Box sx={{ display: 'flex', gap: 1.5, flexWrap: 'wrap' }}>
+            <Button variant="pill" onClick={() => navigate('/app/dashboard', { replace: true })}>
+              Go to my dashboard
+            </Button>
+            <Button
+              variant="pillOutlined"
+              onClick={() => {
+                void (async () => {
+                  await logout();
+                  window.location.assign('/register');
+                })();
+              }}
+            >
+              Register someone else
+            </Button>
+          </Box>
+        </Paper>
+      </Container>
+    );
   }
+
+  // Arriving without credentials and without a session is the SHARED LINK:
+  // the Parinaam team hands /register to volunteers directly, so the page is
+  // self-contained — it asks for email + password itself and registers in one
+  // atomic step. (It used to redirect to /login here, which defeated the link.)
+  const standalone = status !== 'authenticated' && !credentials;
 
   // Signed in but no profile: an account orphaned by the old two-step signup.
   // We hold no password for them, so finish via the authenticated endpoint.
@@ -120,7 +163,7 @@ export function Register() {
     setError(null);
   };
 
-  const toggle = (key: 'languages' | 'areasOfInterest' | 'availability', code: string) =>
+  const toggle = (key: 'languages' | 'areasOfInterest', code: string) =>
     setForm((f) => ({
       ...f,
       [key]: f[key].includes(code) ? f[key].filter((c) => c !== code) : [...f[key], code],
@@ -130,12 +173,35 @@ export function Register() {
     e.preventDefault();
     setError(null);
 
+    if (standalone) {
+      const badEmail = emailError(account.email, true);
+      if (badEmail) {
+        setError(badEmail);
+        return;
+      }
+      if (account.password.length < 8) {
+        setError('Password must be at least 8 characters.');
+        return;
+      }
+      if (account.password !== account.confirm) {
+        setError('The passwords do not match.');
+        return;
+      }
+    }
     if (!form.complianceRead) {
       setError('Please confirm you have read the compliance report.');
       return;
     }
-    if (form.category === 'CSR' && !form.organizationId) {
+    if (form.category === 'CSR' && !form.organizationChoice) {
       setError('Please select the organization sponsoring your volunteering.');
+      return;
+    }
+    if (form.category === 'CSR' && form.organizationChoice === 'Other' && !form.organizationOther.trim()) {
+      setError('Please type the name of your organization.');
+      return;
+    }
+    if (form.subCategory === 'Student' && !form.institution) {
+      setError('Please select your institution.');
       return;
     }
     const found = validateProfile(form);
@@ -151,17 +217,35 @@ export function Register() {
     firstName: form.firstName,
     lastName: form.lastName,
     gender: form.gender || undefined,
-    dateOfBirth: form.dateOfBirth || undefined,
+    ageGroup: form.ageGroup || undefined,
     city: form.city || undefined,
     state: form.state || undefined,
     phone: phoneForApi(form.phone),
     category: form.category,
-    organizationId: form.category === 'CSR' ? form.organizationId : undefined,
-    occupation: form.occupation || undefined,
+    subCategory: form.subCategory || undefined,
+    institution: form.subCategory === 'Student' ? form.institution : undefined,
+    organizationName:
+      form.category === 'CSR'
+        ? form.organizationChoice === 'Other'
+          ? form.organizationOther.trim()
+          : form.organizationChoice
+        : undefined,
+    occupation: form.occupationChoice
+      ? form.occupationChoice === 'Other'
+        ? form.occupationOther.trim() || undefined
+        : form.occupationChoice
+      : undefined,
+    referralSource: form.referralSource || undefined,
     skills: form.skills || undefined,
     languages: form.languages.length ? form.languages : undefined,
     areasOfInterest: form.areasOfInterest.length ? form.areasOfInterest : undefined,
-    availability: form.availability.length ? form.availability : undefined,
+    availability: form.availability
+      ? [
+          form.availability === 'other' && form.availabilityOther.trim()
+            ? form.availabilityOther.trim()
+            : form.availability,
+        ]
+      : undefined,
     availabilityNotes: form.availabilityNotes || undefined,
     complianceRead: form.complianceRead,
     };
@@ -170,10 +254,16 @@ export function Register() {
       if (finishingOrphan) {
         await api.post('/volunteers', profile);
         await refresh();
+      } else if (credentials) {
+        await register({ ...profile, email: credentials.email, password: credentials.password });
       } else {
-        await register({ ...profile, email: credentials!.email, password: credentials!.password });
+        await register({
+          ...profile,
+          email: account.email.trim().toLowerCase(),
+          password: account.password,
+        });
       }
-      navigate('/app/dashboard', { replace: true });
+      setRegistered(true);
     } catch (err) {
       const apiError = asApiError(err);
       setError(
@@ -217,7 +307,7 @@ export function Register() {
             sx={{
               p: 3,
               borderRadius: 6,
-              bgcolor: 'rgba(255,252,247,0.82)',
+              bgcolor: 'rgba(255,255,255,0.82)',
               backdropFilter: 'blur(18px)',
             }}
           >
@@ -238,6 +328,131 @@ export function Register() {
               sx={{ display: 'grid', gap: 2.5, maxHeight: '64vh', overflowY: 'auto', pr: 1 }}
             >
               {/* ── About you ─────────────────────────────────────────────── */}
+              {standalone && (
+                <>
+                  <SectionTitle>Your account</SectionTitle>
+                  <Grid container spacing={2} sx={{ mb: 2.5 }}>
+                    <Grid size={{ xs: 12 }}>
+                      <TextField
+                        fullWidth
+                        required
+                        type="email"
+                        label="Email"
+                        value={account.email}
+                        onChange={(e) => {
+                          setError(null);
+                          setAccount((a) => ({ ...a, email: e.target.value }));
+                        }}
+                        helperText="We send your approval (and everything after) here"
+                      />
+                    </Grid>
+                    <Grid size={{ xs: 12, sm: 6 }}>
+                      <PasswordField
+                        fullWidth
+                        required
+                        label="Password"
+                        value={account.password}
+                        onChange={(e) => setAccount((a) => ({ ...a, password: e.target.value }))}
+                        helperText="At least 8 characters"
+                      />
+                    </Grid>
+                    <Grid size={{ xs: 12, sm: 6 }}>
+                      <PasswordField
+                        fullWidth
+                        required
+                        label="Confirm password"
+                        value={account.confirm}
+                        error={account.confirm !== '' && account.confirm !== account.password}
+                        helperText={
+                          account.confirm !== '' && account.confirm !== account.password
+                            ? 'Does not match'
+                            : ' '
+                        }
+                        onChange={(e) => setAccount((a) => ({ ...a, confirm: e.target.value }))}
+                      />
+                    </Grid>
+                  </Grid>
+                </>
+              )}
+
+              {/* ── Volunteering as — the 2nd question, right after the account
+                     (Round 44): the answer shapes what the rest of the form asks. ── */}
+              <SectionTitle>Volunteering as</SectionTitle>
+
+              <Box>
+                {/* Student is Individual + a tracked sub-category, so the radio
+                    speaks in three options while the API still sees two
+                    categories. */}
+                <RadioGroup
+                  row
+                  value={form.subCategory === 'Student' ? 'Student' : form.category}
+                  onChange={(e) => {
+                    const v = e.target.value;
+                    setForm((f) => ({
+                      ...f,
+                      category: v === 'CSR' ? 'CSR' : 'Individual',
+                      subCategory: v === 'Student' ? 'Student' : '',
+                      // Only CSR names an organization; a student names an
+                      // institution instead, and Individuals are not asked.
+                      organizationChoice: v === 'CSR' ? f.organizationChoice : '',
+                      organizationOther: v === 'CSR' ? f.organizationOther : '',
+                      institution: v === 'Student' ? f.institution : '',
+                    }));
+                  }}
+                >
+                  <FormControlLabel value="Individual" control={<Radio />} label="As an individual" />
+                  <FormControlLabel
+                    value="CSR"
+                    control={<Radio />}
+                    label="Through my organization (CSR)"
+                  />
+                  <FormControlLabel value="Student" control={<Radio />} label="As a student" />
+                </RadioGroup>
+              </Box>
+
+              {form.subCategory === 'Student' ? (
+                <TextField
+                  select
+                  required
+                  label="Institution"
+                  value={form.institution}
+                  onChange={(e) => set('institution', e.target.value)}
+                  helperText="Pick the institution you study at"
+                >
+                  {(options.INSTITUTION ?? []).map((inst) => (
+                    <MenuItem key={inst.code} value={inst.label}>
+                      {inst.label}
+                    </MenuItem>
+                  ))}
+                </TextField>
+              ) : form.category === 'CSR' ? (
+                <>
+                  {/* The client's CSR partner list; "Other" captures any name. */}
+                  <TextField
+                    select
+                    required
+                    label="Sponsoring organization"
+                    value={form.organizationChoice}
+                    onChange={(e) => set('organizationChoice', e.target.value)}
+                    helperText="CSR volunteers must name their organization"
+                  >
+                    {['Odessa', 'PwC', 'Deutsche Bank', 'IG Group', 'Finastra', 'Other'].map((name) => (
+                      <MenuItem key={name} value={name}>
+                        {name}
+                      </MenuItem>
+                    ))}
+                  </TextField>
+                  {form.organizationChoice === 'Other' && (
+                    <TextField
+                      required
+                      label="Name of your organization"
+                      value={form.organizationOther}
+                      onChange={(e) => set('organizationOther', e.target.value)}
+                    />
+                  )}
+                </>
+              ) : null}
+
               <SectionTitle>About you</SectionTitle>
 
               <Box sx={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 2 }}>
@@ -263,17 +478,20 @@ export function Register() {
 
               <Box sx={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 2 }}>
                 <TextField
-                  label="Date of birth"
-                  type="date"
-                  InputLabelProps={{ shrink: true }}
-                  inputProps={{ max: TODAY }}
-                  autoComplete="bday"
-                  value={form.dateOfBirth}
-                  onChange={(e) => set('dateOfBirth', e.target.value)}
+                  select
+                  label="Age group"
+                  value={form.ageGroup}
+                  onChange={(e) => set('ageGroup', e.target.value)}
                   required
-                  error={Boolean(problems.dateOfBirth)}
-                  helperText={problems.dateOfBirth}
-                />
+                  error={Boolean(problems.ageGroup)}
+                  helperText={problems.ageGroup}
+                >
+                  {AGE_GROUPS.map((g) => (
+                    <MenuItem key={g} value={g}>
+                      {g}
+                    </MenuItem>
+                  ))}
+                </TextField>
                 <TextField
                   select
                   label="Gender"
@@ -291,24 +509,15 @@ export function Register() {
                 </TextField>
               </Box>
 
-              <Box sx={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 2 }}>
-                <TextField
-                  label="Which city are you in?"
-                  autoComplete="address-level2"
-                  value={form.city}
-                  onChange={(e) => set('city', e.target.value)}
-                  required
-                  error={Boolean(problems.city)}
-                  helperText={problems.city}
-                />
-                <TextField
-                  label="State"
-                  autoComplete="address-level1"
-                  value={form.state}
-                  onChange={(e) => set('state', e.target.value)}
-                  required
-                  error={Boolean(problems.state)}
-                  helperText={problems.state}
+              {/* State first, then its cities; "Others" opens a free-text field. */}
+              <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', sm: '1fr 1fr' }, gap: 2 }}>
+                <StateCityFields
+                  state={form.state}
+                  city={form.city}
+                  onStateChange={(v) => set('state', v)}
+                  onCityChange={(v) => set('city', v)}
+                  stateError={problems.state}
+                  cityError={problems.city}
                 />
               </Box>
 
@@ -324,15 +533,30 @@ export function Register() {
                 onChange={(e) => set('phone', e.target.value)}
               />
 
-              {/* ── How you would like to help ────────────────────────────── */}
-              <SectionTitle>How you would like to help</SectionTitle>
+              {/* ── How would you like to help? ───────────────────────────── */}
+              <SectionTitle>How would you like to help?</SectionTitle>
 
-              <ChipPicker
-                label="What would you like to help with?"
-                options={options.AREA_OF_INTEREST ?? []}
-                selected={form.areasOfInterest}
-                onToggle={(code) => toggle('areasOfInterest', code)}
-              />
+              {/* Checkboxes, per the client's form spec (Round 37). */}
+              <Box>
+                <Typography sx={{ fontSize: '0.9rem', fontWeight: 600, mb: 0.5 }}>
+                  What would you like to help with?
+                </Typography>
+                <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', sm: '1fr 1fr' } }}>
+                  {(options.AREA_OF_INTEREST ?? []).map((o) => (
+                    <FormControlLabel
+                      key={o.code}
+                      control={
+                        <Checkbox
+                          size="small"
+                          checked={form.areasOfInterest.includes(o.code)}
+                          onChange={() => toggle('areasOfInterest', o.code)}
+                        />
+                      }
+                      label={<Typography sx={{ fontSize: '0.9rem' }}>{o.label}</Typography>}
+                    />
+                  ))}
+                </Box>
+              </Box>
 
               <ChipPicker
                 label="Which languages do you speak?"
@@ -341,22 +565,40 @@ export function Register() {
                 onToggle={(code) => toggle('languages', code)}
               />
 
-              {/*
-                The codes and the prose, both optional. The chips are what staff
-                can filter a roster on — "who can come on a Saturday?" — and the
-                box below carries what a fixed list cannot: term-time only,
-                needs a week's notice, alternate weekends.
-              */}
-              <ChipPicker
-                label="When are you usually free?"
-                hint="Tick any that suit. We will not hold you to it."
-                options={options.AVAILABILITY ?? []}
-                selected={form.availability}
-                onToggle={(code) => toggle('availability', code)}
-              />
+              {/* Frequency is one answer, not many — radios per the form spec. */}
+              <Box>
+                <Typography sx={{ fontSize: '0.9rem', fontWeight: 600, mb: 0.5 }}>
+                  How often would you like to volunteer with Parinaam?
+                </Typography>
+                <RadioGroup
+                  row
+                  value={form.availability}
+                  onChange={(e) => set('availability', e.target.value)}
+                >
+                  {(options.AVAILABILITY ?? []).map((o) => (
+                    <FormControlLabel
+                      key={o.code}
+                      value={o.code}
+                      control={<Radio size="small" />}
+                      label={<Typography sx={{ fontSize: '0.9rem' }}>{o.label}</Typography>}
+                    />
+                  ))}
+                </RadioGroup>
+                {form.availability === 'other' && (
+                  <TextField
+                    fullWidth
+                    size="small"
+                    sx={{ mt: 1 }}
+                    label="Tell us the rhythm that works for you"
+                    placeholder="For example: twice a year, around exams, festival seasons."
+                    value={form.availabilityOther}
+                    onChange={(e) => set('availabilityOther', e.target.value)}
+                  />
+                )}
+              </Box>
 
               <TextField
-                label="Anything we should know about your availability?"
+                label="Anything else you would like us to know?"
                 multiline
                 minRows={2}
                 placeholder="For example: term-time only, alternate weekends, or after 6pm."
@@ -373,46 +615,44 @@ export function Register() {
                 onChange={(e) => set('skills', e.target.value)}
               />
 
-              <TextField
-                label="Occupation"
-                autoComplete="organization-title"
-                value={form.occupation}
-                onChange={(e) => set('occupation', e.target.value)}
-              />
-
-              {/* ── Volunteering as ───────────────────────────────────────── */}
-              <SectionTitle>Volunteering as</SectionTitle>
-
-              <Box>
-                <RadioGroup
-                  row
-                  value={form.category}
-                  onChange={(e) => set('category', e.target.value as 'Individual' | 'CSR')}
-                >
-                  <FormControlLabel value="Individual" control={<Radio />} label="An individual" />
-                  <FormControlLabel
-                    value="CSR"
-                    control={<Radio />}
-                    label="Through my employer (CSR)"
-                  />
-                </RadioGroup>
-              </Box>
-
-              {form.category === 'CSR' && (
+              <Box sx={{ display: 'grid', gridTemplateColumns: { xs: '1fr', sm: '1fr 1fr' }, gap: 2 }}>
                 <TextField
                   select
-                  required
-                  label="Sponsoring organization"
-                  value={form.organizationId}
-                  onChange={(e) => set('organizationId', e.target.value)}
-                  helperText="CSR volunteers must name their organization"
+                  label="Occupation (optional)"
+                  value={form.occupationChoice}
+                  onChange={(e) => set('occupationChoice', e.target.value)}
                 >
-                  {organizations.map((org) => (
-                    <MenuItem key={org.id} value={org.id}>
-                      {org.name}
+                  <MenuItem value="">
+                    <em>Prefer not to say</em>
+                  </MenuItem>
+                  {(options.OCCUPATION ?? []).map((o) => (
+                    <MenuItem key={o.code} value={o.label}>
+                      {o.label}
                     </MenuItem>
                   ))}
                 </TextField>
+                <TextField
+                  select
+                  label="How did you hear about Parinaam? (optional)"
+                  value={form.referralSource}
+                  onChange={(e) => set('referralSource', e.target.value)}
+                >
+                  <MenuItem value="">
+                    <em>Prefer not to say</em>
+                  </MenuItem>
+                  {(options.REFERRAL_SOURCE ?? []).map((o) => (
+                    <MenuItem key={o.code} value={o.label}>
+                      {o.label}
+                    </MenuItem>
+                  ))}
+                </TextField>
+              </Box>
+              {form.occupationChoice === 'Other' && (
+                <TextField
+                  label="Please specify your occupation"
+                  value={form.occupationOther}
+                  onChange={(e) => set('occupationOther', e.target.value)}
+                />
               )}
 
               <Paper
@@ -440,7 +680,7 @@ export function Register() {
 
               <Box sx={{ display: 'flex', gap: 1.5, flexWrap: 'wrap' }}>
                 <Button variant="pill" type="submit" size="large" disabled={busy} sx={{ flex: 1 }}>
-                  {busy ? 'Creating your account…' : 'Submit registration'}
+                  {busy ? 'Creating your account…' : 'Submit'}
                 </Button>
                 {/*
                   A way out. Nothing has been created yet, so leaving costs
@@ -475,7 +715,7 @@ function SectionTitle({ children }: { children: React.ReactNode }) {
         textTransform: 'uppercase',
         letterSpacing: '0.08em',
         color: tokens.accentStrong,
-        borderBottom: '1px solid rgba(19,35,37,0.10)',
+        borderBottom: '1px solid rgba(31,43,54,0.10)',
         pb: 0.5,
         mt: 0.5,
       }}

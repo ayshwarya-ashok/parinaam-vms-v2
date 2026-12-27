@@ -1,6 +1,7 @@
 import { ApiPropertyOptional } from '@nestjs/swagger';
 import {
   ArrayMaxSize,
+  ArrayNotEmpty,
   IsArray,
   IsBoolean,
   IsDateString,
@@ -22,12 +23,17 @@ import { UUID_PATTERN } from '../../common/pipes/uuid.pipe';
  */
 export const PHONE_PATTERN = /^(?:\+?91[\s-]?|0)?[\s-]?(?:\d[\s-]?){10}$/;
 
+/** The only age signal captured (V021) — a birth date was PII nothing needed. */
+export const AGE_GROUPS = ['Under 18', '18-25', '26-35', '36-45', '46-60', '60+'] as const;
+
 export class RegisterVolunteerDto {
   @IsString()
+  @IsNotEmpty({ message: 'First name is required' })
   @MaxLength(100)
   firstName!: string;
 
   @IsString()
+  @IsNotEmpty({ message: 'Last name is required' })
   @MaxLength(100)
   lastName!: string;
 
@@ -40,8 +46,8 @@ export class RegisterVolunteerDto {
   @IsIn(['Female', 'Male', 'Non-binary', 'Prefer not to say'])
   gender!: string;
 
-  @IsDateString()
-  dateOfBirth!: string;
+  @IsIn(AGE_GROUPS)
+  ageGroup!: string;
 
   @IsString()
   @IsNotEmpty({ message: 'City is required' })
@@ -62,10 +68,31 @@ export class RegisterVolunteerDto {
   @IsIn(['Individual', 'CSR'])
   category!: 'Individual' | 'CSR';
 
+  /** Students are Individuals with this set — the service enforces the pairing. */
+  @IsOptional()
+  @IsIn(['Student'])
+  subCategory?: 'Student';
+
+  /** Required for students; must be a label from the INSTITUTION reference list. */
+  @IsOptional()
+  @IsString()
+  @MaxLength(255)
+  institution?: string;
+
   /** Required when category = CSR (BR-01). */
   @IsOptional()
   @Matches(UUID_PATTERN, { message: 'must be a UUID' })
   organizationId?: string;
+
+  /**
+   * Alternative to organizationId (Round 44): the organization's NAME — the
+   * form's fixed CSR list, or whatever was typed under "Other". Resolved
+   * case-insensitively; unknown names are created.
+   */
+  @IsOptional()
+  @IsString()
+  @MaxLength(255)
+  organizationName?: string;
 
   @IsOptional()
   @IsString()
@@ -76,6 +103,12 @@ export class RegisterVolunteerDto {
   @IsString()
   @MaxLength(150)
   occupation?: string;
+
+  /** "How did you hear about Parinaam?" — optional, the chosen label. */
+  @IsOptional()
+  @IsString()
+  @MaxLength(80)
+  referralSource?: string;
 
   /** Reference-value CODES, not labels — see V011. */
   @IsOptional() @IsArray() @ArrayMaxSize(30) @IsString({ each: true })
@@ -129,7 +162,7 @@ export class UpdateProfileDto {
   @IsOptional() @IsString() @IsNotEmpty({ message: 'First name is required' }) @MaxLength(100) firstName?: string;
   @IsOptional() @IsString() @IsNotEmpty({ message: 'Last name is required' }) @MaxLength(100) lastName?: string;
   @IsOptional() @IsIn(['Female', 'Male', 'Non-binary', 'Prefer not to say']) gender?: string;
-  @IsOptional() @IsDateString() dateOfBirth?: string;
+  @IsOptional() @IsIn(AGE_GROUPS) ageGroup?: string;
   @IsOptional() @IsString() @IsNotEmpty({ message: 'City is required' }) @MaxLength(100) city?: string;
   @IsOptional() @IsString() @IsNotEmpty({ message: 'State is required' }) @MaxLength(100) state?: string;
   @IsOptional() @IsString() @IsNotEmpty({ message: 'Phone number is required' }) @MaxLength(20)
@@ -165,4 +198,40 @@ export class SignConsentDto {
 export class AdminUpdateVolunteerDto {
   @IsOptional() @IsIn(['Onboarding', 'In Training', 'Active', 'Inactive']) phase?: string;
   @IsOptional() @IsBoolean() isActive?: boolean;
+}
+
+export class InviteVolunteersDto {
+  @IsArray() @ArrayNotEmpty() @ArrayMaxSize(50)
+  @IsEmail({}, { each: true, message: 'each entry must be an email address' })
+  emails!: string[];
+  @IsOptional() @Matches(UUID_PATTERN, { message: 'must be a UUID' }) organizationId?: string;
+  @IsOptional() @IsString() @MaxLength(1000) note?: string;
+}
+
+/** Admin adds one volunteer directly: the mandatory identity fields only. */
+export class AdminCreateVolunteerDto {
+  @IsEmail() email!: string;
+  @IsString() @IsNotEmpty() @MaxLength(100) firstName!: string;
+  @IsString() @IsNotEmpty() @MaxLength(100) lastName!: string;
+  @IsIn(['Female', 'Male', 'Non-binary', 'Prefer not to say']) gender!: string;
+  @IsIn(AGE_GROUPS) ageGroup!: string;
+  @IsString() @IsNotEmpty() @MaxLength(100) city!: string;
+  @IsString() @IsNotEmpty() @MaxLength(100) state!: string;
+  @Matches(PHONE_PATTERN, { message: 'Enter a 10-digit mobile number' }) phone!: string;
+  @IsOptional() @IsString() @MaxLength(255) skills?: string;
+  @IsOptional() @IsString() @MaxLength(150) occupation?: string;
+  /** "How did you hear about Parinaam?" — optional, the chosen label. */
+  @IsOptional() @IsString() @MaxLength(80) referralSource?: string;
+  /** "How would they like to help?" (Round 37): same catalogs the public form uses. */
+  @IsOptional() @IsArray() @ArrayMaxSize(30) @IsString({ each: true }) areasOfInterest?: string[];
+  /** Frequency — a single code, or the free text typed under "Other". */
+  @IsOptional() @IsString() @MaxLength(120) availability?: string;
+  @IsOptional() @IsString() @MaxLength(2000) availabilityNotes?: string;
+  @IsOptional() @IsIn(['Individual', 'CSR']) category?: 'Individual' | 'CSR';
+  /** Pick an existing organization… */
+  @IsOptional() @Matches(UUID_PATTERN, { message: 'must be a UUID' }) organizationId?: string;
+  /** …or name one — unknown names are created (admin-driven catalog growth). */
+  @IsOptional() @IsString() @MaxLength(255) organizationName?: string;
+  /** Blank = the documented initial password. */
+  @IsOptional() @MinLength(8, { message: 'Password must be at least 8 characters' }) password?: string;
 }

@@ -15,6 +15,7 @@ import { AuditService } from '../audit/audit.service';
 import { AppConfig } from '../../config';
 import { NotificationsService, TemplateService } from '../notifications';
 import { StorageService } from '../storage/storage.service';
+import { SignedUrlService } from '../storage/signed-url.service';
 import { LinkTokenService } from './link-token.service';
 
 const MAX_EVIDENCE_IMAGES = 2;
@@ -67,6 +68,7 @@ export class AttendanceService {
     private readonly notifications: NotificationsService,
     private readonly templates: TemplateService,
     private readonly storage: StorageService,
+    private readonly signer: SignedUrlService,
     private readonly config: AppConfig,
     private readonly audit: AuditService,
   ) {}
@@ -77,6 +79,7 @@ export class AttendanceService {
     const rows = await this.dataSource.query(
       `SELECT e.id, e.code, COALESCE(e.name, a.name) AS name, e.date, e.start_time,
               e.location, e.status,
+              a.id AS activity_id, a.name AS activity_name,
               p.id AS program_id, p.name AS program_name,
               c.name AS coordinator_name, c.email AS coordinator_email,
               d.volunteer_email_sent, d.volunteer_email_sent_at, d.volunteer_send_count,
@@ -91,8 +94,8 @@ export class AttendanceService {
        JOIN coordinators c ON c.id = e.coordinator_id
        JOIN v_event_capacity cap ON cap.event_id = e.id
        LEFT JOIN attendance_dispatches d ON d.event_id = e.id
-       WHERE e.status IN ('upcoming', 'completed')
-         AND ($1::text IS NULL OR COALESCE(e.name, a.name) ILIKE $1 OR p.name ILIKE $1)
+       WHERE e.status IN ('upcoming', 'inprogress', 'completed')
+         AND ($1::text IS NULL OR COALESCE(e.name, a.name) ILIKE $1 OR p.name ILIKE $1 OR a.name ILIKE $1)
          AND ($2::uuid IS NULL OR p.id = $2)
        ORDER BY e.date DESC, e.start_time DESC
        LIMIT 200`,
@@ -108,6 +111,7 @@ export class AttendanceService {
       location: r.location,
       status: r.status,
       program: { id: r.program_id, name: r.program_name },
+      activity: { id: r.activity_id, name: r.activity_name },
       coordinator: { name: r.coordinator_name, email: r.coordinator_email },
       volunteerEmail: {
         sent: r.volunteer_email_sent === true,
@@ -375,7 +379,7 @@ export class AttendanceService {
       );
     });
 
-    await this.storeEvidence(images, token, { attendanceRecordId: record.id, source: 'volunteer_attendance' });
+    await this.storeEvidence(images, token.eventId!, { attendanceRecordId: record.id, source: 'volunteer_attendance' });
 
     return { submitted: true, hoursContributed: record.hoursContributed };
   }
@@ -404,14 +408,72 @@ export class AttendanceService {
       return mgr.save(mgr.create(EventReport, { eventId: token.eventId!, ...values }));
     });
 
-    await this.storeEvidence(images, token, { eventReportId: report.id, source: 'coordinator_report' });
+    await this.storeEvidence(images, token.eventId!, { eventReportId: report.id, source: 'coordinator_report' });
 
     return { submitted: true };
   }
 
+  /**
+   * Staff submission of the Field Coordinator Report (Round 46): the same
+   * fields — and the same replace-on-resubmit semantics — as the emailed
+   * link, available to admins and field coordinators from the session record.
+   * The report stays attributed to the session's coordinator; who actually
+   * filed or overrode it is in the audit trail.
+   */
+  async staffSubmitReport(
+    principal: AuthPrincipal,
+    eventId: string,
+    dto: CoordinatorSubmission,
+    images: UploadedImage[],
+  ) {
+    const [event] = await this.dataSource.query(
+      `SELECT id, coordinator_id, status FROM events WHERE id = $1`,
+      [eventId],
+    );
+    if (!event) throw new NotFoundException('Session not found');
+
+    let replaced = false;
+    const report = await this.dataSource.transaction(async (mgr) => {
+      const existing = await mgr.findOne(EventReport, { where: { eventId } });
+      const values = {
+        coordinatorId: event.coordinator_id,
+        status: dto.status,
+        actualStartTime: dto.actualStartTime ?? null,
+        actualEndTime: dto.actualEndTime ?? null,
+        volunteersPresent: dto.volunteersPresent,
+        beneficiariesReached: dto.beneficiariesReached,
+        highlights: dto.highlights ?? null,
+        challenges: dto.challenges ?? null,
+        notes: dto.notes ?? null,
+        submittedViaToken: null,
+      };
+      if (existing) {
+        replaced = true;
+        Object.assign(existing, values);
+        return mgr.save(existing);
+      }
+      return mgr.save(mgr.create(EventReport, { eventId, ...values }));
+    });
+
+    await this.storeEvidence(images, eventId, { eventReportId: report.id, source: 'coordinator_report' });
+
+    await this.audit.record(principal, {
+      action: replaced ? 'report.staff_overridden' : 'report.staff_submitted',
+      entity: 'event_reports',
+      entityId: report.id,
+      after: {
+        status: dto.status,
+        volunteersPresent: dto.volunteersPresent,
+        beneficiariesReached: dto.beneficiariesReached,
+      },
+    });
+
+    return { submitted: true, replaced };
+  }
+
   private async storeEvidence(
     images: UploadedImage[],
-    token: AccessToken,
+    eventId: string,
     link: { attendanceRecordId?: string; eventReportId?: string; source: EventPhoto['source'] },
   ): Promise<void> {
     for (const image of images.slice(0, MAX_EVIDENCE_IMAGES)) {
@@ -424,13 +486,13 @@ export class AttendanceService {
         const cleaned = await sharp(image.buffer).rotate().jpeg({ quality: 85 }).toBuffer();
         const thumb = await sharp(cleaned).resize({ width: 320 }).jpeg({ quality: 70 }).toBuffer();
 
-        const path = this.storage.buildPath(`evidence/${token.eventId}`, 'jpg');
+        const path = this.storage.buildPath(`evidence/${eventId}`, 'jpg');
         const stored = await this.storage.put(path, cleaned);
         const thumbStored = await this.storage.put(path.replace('.jpg', '.thumb.jpg'), thumb);
 
         await this.photos.save(
           this.photos.create({
-            eventId: token.eventId!,
+            eventId,
             attendanceRecordId: link.attendanceRecordId ?? null,
             eventReportId: link.eventReportId ?? null,
             filePath: stored.path,
@@ -561,18 +623,30 @@ export class AttendanceService {
 
     const { report, photos } = await this.reportOf(eventId);
 
+    // Pre-session email history — powers the admin's send/re-send buttons.
+    const [preSession] = await this.dataSource.query(
+      `SELECT COUNT(*) FILTER (WHERE template_key = 'session_details')::int  AS details_sent,
+              MAX(queued_at) FILTER (WHERE template_key = 'session_details')   AS details_last_at,
+              COUNT(*) FILTER (WHERE template_key = 'session_reminder')::int AS reminder_sent,
+              MAX(queued_at) FILTER (WHERE template_key = 'session_reminder')  AS reminder_last_at
+       FROM email_logs WHERE event_id = $1`,
+      [eventId],
+    );
+
     return {
       event,
       roster,
       waitlist,
       report,
       photos,
+      preSession,
       summary: {
         enrolled: roster.filter((r: { enrollment_status: string | null }) => r.enrollment_status !== null).length,
         submitted: roster.filter((r: { record_id: string | null }) => r.record_id !== null).length,
         attended: roster.filter((r: { attended: boolean | null }) => r.attended === true).length,
         totalHours: roster.reduce(
-          (sum: number, r: { hours_contributed: string | null }) => sum + Number(r.hours_contributed ?? 0),
+          (sum: number, r: { attended: boolean | null; hours_contributed: string | null }) =>
+            sum + (r.attended ? Number(r.hours_contributed ?? 0) : 0),
           0,
         ),
       },
@@ -593,8 +667,11 @@ export class AttendanceService {
       volunteerId: string;
       attended: boolean;
       hoursContributed?: number;
+      arrivalTime?: string;
+      departureTime?: string;
       notes?: string;
       absenceReason?: string;
+      absenceDetail?: string;
       /** Explicit flag for someone who was never enrolled but showed up. */
       walkIn?: boolean;
     },
@@ -639,10 +716,16 @@ export class AttendanceService {
       }
     }
 
-    if (dto.attended && dto.hoursContributed === undefined) {
+    // Hours come from arrival/departure when both are given (the same math as
+    // the volunteer's own form), else from the explicit hours field.
+    const bothTimes = Boolean(dto.arrivalTime && dto.departureTime);
+    const hours = bothTimes
+      ? this.hoursBetween(dto.arrivalTime!, dto.departureTime!)
+      : dto.hoursContributed;
+    if (dto.attended && hours === undefined) {
       throw new BusinessException(
         'HOURS_REQUIRED',
-        'Enter the hours contributed when marking a volunteer present.',
+        'Enter arrival and departure times (or the hours contributed) when marking a volunteer present.',
         400,
       );
     }
@@ -652,11 +735,14 @@ export class AttendanceService {
         eventId,
         volunteerId: dto.volunteerId,
         attended: dto.attended,
-        hoursContributed: dto.attended ? String(dto.hoursContributed) : '0',
+        hoursContributed: dto.attended ? String(hours) : '0',
+        arrivalTime: dto.attended && bothTimes ? dto.arrivalTime! : null,
+        departureTime: dto.attended && bothTimes ? dto.departureTime! : null,
         notes: dto.notes ?? null,
         absenceReason: dto.attended
           ? null
           : ((dto.absenceReason as AttendanceRecord['absenceReason']) ?? null),
+        absenceDetail: dto.attended ? null : (dto.absenceDetail ?? null),
         source: 'admin',
         recordedBy: principal.sub,
       }),
@@ -680,13 +766,24 @@ export class AttendanceService {
     if (!record) throw new NotFoundException('Attendance record not found');
 
     const before = { attended: record.attended, hours: record.hoursContributed };
+    // Arrival/departure, when both given, define the hours — the same rule the
+    // volunteer's own form applies.
+    const bothTimes = Boolean(dto.arrivalTime && dto.departureTime);
     Object.assign(record, {
       ...(dto.attended !== undefined && { attended: dto.attended }),
-      ...(dto.hoursContributed !== undefined && { hoursContributed: String(dto.hoursContributed) }),
+      ...(dto.hoursContributed !== undefined && !bothTimes && {
+        hoursContributed: String(dto.hoursContributed),
+      }),
+      ...(bothTimes && {
+        arrivalTime: dto.arrivalTime,
+        departureTime: dto.departureTime,
+        hoursContributed: String(this.hoursBetween(dto.arrivalTime!, dto.departureTime!)),
+      }),
       ...(dto.notes !== undefined && { notes: dto.notes }),
       ...(dto.absenceReason !== undefined && {
         absenceReason: dto.absenceReason as AttendanceRecord['absenceReason'],
       }),
+      ...(dto.absenceDetail !== undefined && { absenceDetail: dto.absenceDetail }),
       source: 'admin' as const,
       recordedBy: principal.sub,
     });
@@ -727,5 +824,80 @@ export class AttendanceService {
       after: { attended: saved.attended, hours: saved.hoursContributed },
     });
     return saved;
+  }
+
+  /**
+   * The sponsor thank-you pack (client doc, Snow City phase 5: "photos are
+   * compiled and shared with the corporate sponsor along with a thank-you
+   * note"). One email through the outbox -> n8n pipeline: the session's
+   * outcomes plus 7-day signed links to up to six of its photos. Admin-sent,
+   * admin re-sendable.
+   */
+  async sendSponsorPack(
+    principal: AuthPrincipal,
+    eventId: string,
+    dto: { email: string; organizationName?: string },
+  ): Promise<{ queued: number; photos: number }> {
+    const [event] = await this.dataSource.query(
+      `SELECT e.id, COALESCE(e.name, a.name) AS display_name, e.date, e.status, a.program_id,
+              COALESCE((SELECT er.beneficiaries_reached FROM event_reports er WHERE er.event_id = e.id), 0) AS beneficiaries,
+              COALESCE(STRING_AGG(DISTINCT bc.name, ', '), '—') AS communities
+       FROM events e
+       JOIN activities a ON a.id = e.activity_id
+       LEFT JOIN event_communities ec ON ec.event_id = e.id
+       LEFT JOIN beneficiary_communities bc ON bc.id = ec.community_id
+       WHERE e.id = $1
+       GROUP BY e.id, a.name, a.program_id`,
+      [eventId],
+    );
+    if (!event) throw new NotFoundException('Session not found');
+    if (event.status !== 'completed') {
+      throw new BusinessException(
+        'NOT_YET_RUN',
+        'The sponsor pack sums up a completed session — mark it completed first.',
+      );
+    }
+
+    const [stats] = await this.dataSource.query(
+      `SELECT COUNT(DISTINCT volunteer_id) FILTER (WHERE attended)::int AS volunteers_attended,
+              COALESCE(SUM(hours_contributed) FILTER (WHERE attended), 0) AS total_hours
+       FROM attendance_records WHERE event_id = $1`,
+      [eventId],
+    );
+
+    const photoRows = await this.dataSource.query(
+      `SELECT file_path FROM event_photos WHERE event_id = $1 ORDER BY sort_order, uploaded_at LIMIT 6`,
+      [eventId],
+    );
+    const photoLinks = photoRows.map((r: { file_path: string }, i: number) => ({
+      n: i + 1,
+      url: this.signer.publicUrl(r.file_path, undefined, 7 * 24 * 60),
+    }));
+
+    await this.notifications.queueEmail({
+      templateKey: 'sponsor_thank_you',
+      to: dto.email,
+      recipientType: 'bulk',
+      eventId,
+      programId: event.program_id,
+      context: {
+        eventName: event.display_name,
+        eventDate: fmtDate(event.date),
+        organizationName: dto.organizationName?.trim() || null,
+        volunteersAttended: Number(stats.volunteers_attended),
+        totalHours: Number(stats.total_hours),
+        beneficiariesReached: Number(event.beneficiaries),
+        communityNames: event.communities,
+        photoLinks,
+      },
+    });
+
+    await this.audit.record(principal, {
+      action: 'sponsor_pack.sent',
+      entity: 'events',
+      entityId: eventId,
+      after: { to: dto.email, photos: photoLinks.length },
+    });
+    return { queued: 1, photos: photoLinks.length };
   }
 }

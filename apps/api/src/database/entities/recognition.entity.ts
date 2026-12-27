@@ -17,7 +17,7 @@ export type VolAgain = 'Definitely' | 'Probably' | 'Not sure' | 'Unlikely';
 
 /**
  * BR-18: one certificate per volunteer PER PROGRAMME. Hours are summed across
- * every occurrence attended within that programme (see v_program_participation).
+ * every occurrence attended within that program (see v_program_participation).
  */
 @Entity('certificates')
 @Index(['volunteerId', 'programId'], { unique: true })
@@ -29,6 +29,10 @@ export class Certificate {
   @Column({ name: 'certificate_number', type: 'varchar', length: 30, nullable: true })
   certificateNumber!: string | null;
 
+  /** Tangible-gift note recorded at issue time (memento, sapling, ...). */
+  @Column({ name: 'memento_note', type: 'varchar', length: 255, nullable: true })
+  mementoNote!: string | null;
+
   @Column({ name: 'volunteer_id', type: 'uuid' })
   volunteerId!: string;
 
@@ -36,12 +40,13 @@ export class Certificate {
   @JoinColumn({ name: 'volunteer_id' })
   volunteer!: Volunteer;
 
-  @Column({ name: 'program_id', type: 'uuid' })
-  programId!: string;
+  /** NULL on custom certificates (V027) — they certify no program. */
+  @Column({ name: 'program_id', type: 'uuid', nullable: true })
+  programId!: string | null;
 
-  @ManyToOne(() => Program, { onDelete: 'CASCADE' })
+  @ManyToOne(() => Program, { onDelete: 'CASCADE', nullable: true })
   @JoinColumn({ name: 'program_id' })
-  program!: Program;
+  program!: Program | null;
 
   @Column({ type: 'numeric', precision: 6, scale: 2 })
   hours!: string;
@@ -81,6 +86,14 @@ export class Certificate {
   @Column({ name: 'file_path', type: 'varchar', length: 500, nullable: true })
   filePath!: string | null;
 
+  /** program = computed from participation (BR-18); custom = staff-written (V027). */
+  @Column({ type: 'varchar', length: 10, default: 'program' })
+  kind!: 'program' | 'custom';
+
+  /** The staff-written body paragraph of a custom certificate. */
+  @Column({ name: 'custom_text', type: 'varchar', length: 600, nullable: true })
+  customText!: string | null;
+
   @CreateDateColumn({ name: 'created_at', type: 'timestamptz' })
   createdAt!: Date;
 
@@ -117,19 +130,29 @@ export class FeedbackSubmission {
   @PrimaryGeneratedColumn('uuid')
   id!: string;
 
-  @Column({ name: 'volunteer_id', type: 'uuid' })
-  volunteerId!: string;
+  /** NULL on anonymous submissions (V028) — no identity is captured. */
+  @Column({ name: 'volunteer_id', type: 'uuid', nullable: true })
+  volunteerId!: string | null;
 
-  @ManyToOne(() => Volunteer, { onDelete: 'CASCADE' })
+  @ManyToOne(() => Volunteer, { onDelete: 'CASCADE', nullable: true })
   @JoinColumn({ name: 'volunteer_id' })
-  volunteer!: Volunteer;
+  volunteer!: Volunteer | null;
 
-  @Column({ name: 'event_id', type: 'uuid' })
-  eventId!: string;
+  /** NULL on anonymous submissions (V028) — they concern no single session. */
+  @Column({ name: 'event_id', type: 'uuid', nullable: true })
+  eventId!: string | null;
 
-  @ManyToOne(() => EventOccurrence, { onDelete: 'CASCADE' })
+  @ManyToOne(() => EventOccurrence, { onDelete: 'CASCADE', nullable: true })
   @JoinColumn({ name: 'event_id' })
-  event!: EventOccurrence;
+  event!: EventOccurrence | null;
+
+  /** TRUE = submitted through the public /share-feedback form (Round 53). */
+  @Column({ name: 'is_anonymous', type: 'boolean', default: false })
+  isAnonymous!: boolean;
+
+  /** Anonymous only: the submitter's own words on what the feedback concerns. */
+  @Column({ name: 'about_label', type: 'varchar', length: 255, nullable: true })
+  aboutLabel!: string | null;
 
   @Column({ name: 'overall_rating', type: 'smallint' })
   overallRating!: number;

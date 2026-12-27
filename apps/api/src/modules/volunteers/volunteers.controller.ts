@@ -7,10 +7,15 @@ import {
   Post,
   Query,
   Req,
+  Res,
+  UploadedFile,
+  UseInterceptors,
 } from '@nestjs/common';
 import { UuidPipe } from '../../common/pipes/uuid.pipe';
-import { ApiOperation, ApiTags } from '@nestjs/swagger';
-import type { Request } from 'express';
+import { ApiConsumes, ApiOperation, ApiTags } from '@nestjs/swagger';
+import type { Request, Response } from 'express';
+import { FileInterceptor } from '@nestjs/platform-express';
+import { BusinessException } from '../../common';
 import {
   AuthPrincipal,
   CurrentUser,
@@ -18,7 +23,9 @@ import {
   Roles,
 } from '../../common/decorators/auth.decorators';
 import {
+  AdminCreateVolunteerDto,
   AdminUpdateVolunteerDto,
+  InviteVolunteersDto,
   RegisterVolunteerDto,
   ReviewRegistrationDto,
   SignConsentDto,
@@ -97,7 +104,7 @@ export class VolunteersController {
   // ── Admin directory (open question Q1 — confirmed in scope) ────────────────
 
   @Get('volunteers')
-  @Roles('admin')
+  @Roles('admin', 'field_coordinator')
   @ApiOperation({ summary: 'Volunteer directory with search and filters' })
   directory(
     @Query('q') q?: string,
@@ -105,14 +112,32 @@ export class VolunteersController {
     @Query('category') category?: string,
     @Query('city') city?: string,
     @Query('registrationStatus') registrationStatus?: string,
+    @Query('subCategory') subCategory?: string,
+    @Query('isActive') isActive?: string,
+    @Query('registeredFrom') registeredFrom?: string,
+    @Query('registeredTo') registeredTo?: string,
     @Query('limit') limit?: number,
     @Query('offset') offset?: number,
   ) {
-    return this.service.directory({ q, phase, category, city, registrationStatus, limit, offset });
+    return this.service.directory({
+      q, phase, category, city, registrationStatus, subCategory,
+      isActive, registeredFrom, registeredTo, limit, offset,
+    });
+  }
+
+  @Get('volunteers/import-template')
+  @Roles('admin')
+  @ApiOperation({ summary: 'The XLSX reference template for the bulk import (mandatory columns starred)' })
+  async importTemplate(@Res() res: Response) {
+    const buffer = await this.service.importTemplate();
+    res
+      .type('application/vnd.openxmlformats-officedocument.spreadsheetml.sheet')
+      .setHeader('Content-Disposition', 'attachment; filename="volunteer-import-template.xlsx"')
+      .send(buffer);
   }
 
   @Get('volunteers/:id')
-  @Roles('admin')
+  @Roles('admin', 'field_coordinator')
   @ApiOperation({ summary: 'Full volunteer profile' })
   adminGet(@Param('id', UuidPipe) id: string) {
     return this.service.adminGet(id);
@@ -130,12 +155,12 @@ export class VolunteersController {
   }
 
   @Patch('volunteers/:id/registration')
-  @Roles('admin')
+  @Roles('admin', 'field_coordinator')
   @ApiOperation({
-    summary: 'Correct what the volunteer entered, while the registration is pending',
+    summary: "Staff correction of a volunteer's details, at any lifecycle stage",
     description:
-      'Available only before approve/reject — afterwards the record has been acted on and edits ' +
-      'belong to the volunteer profile instead.',
+      'Admins and field coordinators can fix mistyped details whenever noticed — pending, ' +
+      'approved or rejected alike. Every edit is audited with before/after.',
   })
   updateRegistration(
     @CurrentUser() user: AuthPrincipal,
@@ -168,6 +193,42 @@ export class VolunteersController {
     @Body() dto: ReviewRegistrationDto,
   ) {
     return this.service.review(user, id, 'rejected', dto);
+  }
+
+  @Post('volunteers/import')
+  @Roles('admin')
+  @UseInterceptors(FileInterceptor('file', { limits: { fileSize: 2 * 1024 * 1024, files: 1 } }))
+  @ApiConsumes('multipart/form-data')
+  @ApiOperation({ summary: 'Bulk-create volunteers from the XLSX template or a CSV with the same columns — per-row validation, duplicates skipped and reported' })
+  importXlsx(
+    @CurrentUser() user: AuthPrincipal,
+    @UploadedFile() file: { buffer: Buffer } | undefined,
+  ) {
+    if (!file?.buffer) {
+      throw new BusinessException('IMPORT_INVALID', 'Attach the filled-in .xlsx or .csv file as "file".', 400);
+    }
+    return this.service.importFromXlsx(user, file.buffer);
+  }
+
+  @Post('volunteers/admin-create')
+  @Roles('admin')
+  @ApiOperation({ summary: 'Admin adds one volunteer directly — created approved; consent still gates enrollment' })
+  adminCreate(@CurrentUser() user: AuthPrincipal, @Body() dto: AdminCreateVolunteerDto) {
+    return this.service.adminCreate(user, dto);
+  }
+
+  @Post('volunteers/invite')
+  @Roles('admin')
+  @ApiOperation({ summary: "Bulk-invite a company's employees to register (already-registered addresses are skipped)" })
+  invite(@CurrentUser() user: AuthPrincipal, @Body() dto: InviteVolunteersDto) {
+    return this.service.invite(user, dto);
+  }
+
+  @Post('volunteers/:id/welcome-back')
+  @Roles('admin')
+  @ApiOperation({ summary: 'Re-send the welcome-back email (sent automatically on inactive → active)' })
+  welcomeBack(@Param('id', UuidPipe) id: string) {
+    return this.service.sendWelcomeBack(id);
   }
 
   @Post('volunteers/:id/erase')

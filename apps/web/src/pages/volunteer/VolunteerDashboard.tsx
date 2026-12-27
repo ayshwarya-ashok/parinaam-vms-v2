@@ -21,6 +21,10 @@ export function VolunteerDashboard() {
   const { onEnroll, onWithdraw, onLeaveWaitlist, dialogs } = useEnrollFlow();
 
   const upcoming = (mine?.enrollments ?? []).filter((e) => e.event_status === 'upcoming');
+  // Sessions that will not happen (deleted with their activity, or cancelled):
+  // shown so the volunteer learns their calendar was freed, never counted as
+  // commitments or hours.
+  const removed = (mine?.enrollments ?? []).filter((e) => e.event_status === 'cancelled');
   const totalHours = upcoming.reduce((sum, e) => sum + Number(e.duration_hours), 0);
   const suggestions = open.filter((s) => s.myState === 'none').slice(0, 6);
 
@@ -31,7 +35,7 @@ export function VolunteerDashboard() {
       actions={
         <Chip
           label={`Phase: ${user?.volunteer?.phase ?? '—'}`}
-          sx={{ fontWeight: 700, bgcolor: 'rgba(29,107,77,0.1)', color: '#1d6b4d' }}
+          sx={{ fontWeight: 700, bgcolor: 'rgba(30,127,79,0.1)', color: '#1E7F4F' }}
         />
       }
     >
@@ -105,6 +109,55 @@ export function VolunteerDashboard() {
                 <Typography sx={{ fontSize: '0.85rem', fontWeight: 700, color: 'secondary.dark' }}>
                   {e.duration_hours}h
                 </Typography>
+              </Paper>
+            ))}
+          </Box>
+        </Box>
+      )}
+
+      {removed.length > 0 && (
+        <Box sx={{ mb: 4 }}>
+          <Typography sx={{ fontWeight: 700, fontSize: '1.1rem', mb: 0.5 }}>
+            No longer happening
+          </Typography>
+          <Typography sx={{ fontSize: '0.85rem', color: 'text.secondary', mb: 1.5 }}>
+            Sessions you were enrolled in that were deleted or cancelled — your calendar is
+            freed; nothing is needed from you.
+          </Typography>
+          <Box sx={{ display: 'grid', gap: 1 }}>
+            {removed.map((e) => (
+              <Paper
+                key={e.id}
+                variant="outlined"
+                component={RouterLink}
+                to={`/app/events/${e.event_id}`}
+                sx={{
+                  p: 1.75,
+                  borderRadius: 3,
+                  bgcolor: 'rgba(255,255,255,0.6)',
+                  opacity: 0.85,
+                  display: 'flex',
+                  justifyContent: 'space-between',
+                  alignItems: 'center',
+                  gap: 2,
+                  flexWrap: 'wrap',
+                  textDecoration: 'none',
+                  color: 'inherit',
+                }}
+              >
+                <Box>
+                  <Typography sx={{ fontWeight: 700, fontSize: '0.95rem', textDecoration: 'line-through' }}>
+                    {e.event_name}
+                  </Typography>
+                  <Typography sx={{ fontSize: '0.82rem', color: 'text.secondary' }}>
+                    {e.program_name} · was {fmtDate(e.date)} at {String(e.start_time).slice(0, 5)}
+                  </Typography>
+                </Box>
+                <Chip
+                  label={e.event_deleted ? 'deleted' : 'cancelled'}
+                  size="small"
+                  sx={{ fontSize: '0.7rem', bgcolor: 'rgba(139,26,26,0.12)', color: '#8B1A1A', fontWeight: 700 }}
+                />
               </Paper>
             ))}
           </Box>

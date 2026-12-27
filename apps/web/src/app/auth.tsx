@@ -13,8 +13,12 @@ import { api, asApiError, setAccessToken } from '@/api/client';
 export interface SessionUser {
   id: string;
   email: string;
-  role: 'admin' | 'volunteer';
+  role: 'admin' | 'volunteer' | 'field_coordinator';
   profileComplete: boolean;
+  /** ISO date the password expires (volunteer/field coordinator); null for admins. */
+  passwordExpiresAt: string | null;
+  /** Admin reset it, or it expired — the owner must set a new one before anything else. */
+  mustChangePassword: boolean;
   volunteer: {
     id: string;
     firstName: string;
@@ -40,7 +44,7 @@ const AuthContext = createContext<AuthState | null>(null);
 
 interface LoginResponse {
   accessToken: string;
-  user: { id: string; email: string; role: 'admin' | 'volunteer' };
+  user: { id: string; email: string; role: 'admin' | 'volunteer' | 'field_coordinator' };
 }
 
 export function AuthProvider({ children }: { children: ReactNode }) {

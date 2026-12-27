@@ -11,14 +11,14 @@ import {
 } from 'typeorm';
 import { Coordinator } from './people.entity';
 
-export type ProgramStatus = 'draft' | 'active' | 'discontinued';
-export type ActivityStatus = 'active' | 'discontinued';
+export type ProgramStatus = 'draft' | 'active' | 'discontinued' | 'deleted';
+export type ActivityStatus = 'active' | 'discontinued' | 'deleted';
 export type ActivityType = 'In person' | 'Online';
-export type EventStatus = 'draft' | 'upcoming' | 'completed' | 'cancelled';
+export type EventStatus = 'draft' | 'upcoming' | 'inprogress' | 'completed' | 'cancelled';
 
 /**
  * A long-running initiative. Has no dates.
- * Discontinuing a programme blocks new enrollment on every occurrence beneath
+ * Discontinuing a program blocks new enrollment on every occurrence beneath
  * it (BR-17) without deleting history.
  */
 @Entity('programs')
@@ -36,8 +36,15 @@ export class Program {
   @Column({ type: 'text', nullable: true })
   description!: string | null;
 
-  @Column({ type: 'enum', enumName: 'program_status', enum: ['draft', 'active', 'discontinued'], default: 'draft' })
+  @Column({ type: 'enum', enumName: 'program_status', enum: ['draft', 'active', 'discontinued', 'deleted'], default: 'draft' })
   status!: ProgramStatus;
+
+  /** Optional planned window (V025) — informational, never gates enrollment. */
+  @Column({ name: 'start_date', type: 'date', nullable: true })
+  startDate!: string | null;
+
+  @Column({ name: 'end_date', type: 'date', nullable: true })
+  endDate!: string | null;
 
   @Column({ name: 'default_coordinator_id', type: 'uuid', nullable: true })
   defaultCoordinatorId!: string | null;
@@ -55,6 +62,16 @@ export class Program {
   @Column({ name: 'discontinue_reason', type: 'text', nullable: true })
   discontinueReason!: string | null;
 
+  // Terminal soft delete (V022): no reactivation path, reason mandatory.
+  @Column({ name: 'deleted_at', type: 'timestamptz', nullable: true })
+  deletedAt!: Date | null;
+
+  @Column({ name: 'deleted_by', type: 'uuid', nullable: true })
+  deletedBy!: string | null;
+
+  @Column({ name: 'delete_reason', type: 'text', nullable: true })
+  deleteReason!: string | null;
+
   @Column({ name: 'created_by', type: 'uuid', nullable: true })
   createdBy!: string | null;
 
@@ -69,7 +86,7 @@ export class Program {
 }
 
 /**
- * A repeatable unit of work inside a programme. Has no dates of its own;
+ * A repeatable unit of work inside a program. Has no dates of its own;
  * each scheduled occurrence is a row in `events`.
  */
 @Entity('activities')
@@ -113,8 +130,15 @@ export class Activity {
   @Column({ name: 'default_location', type: 'varchar', length: 255, nullable: true })
   defaultLocation!: string | null;
 
-  @Column({ type: 'enum', enumName: 'activity_status', enum: ['active', 'discontinued'], default: 'active' })
+  @Column({ type: 'enum', enumName: 'activity_status', enum: ['active', 'discontinued', 'deleted'], default: 'active' })
   status!: ActivityStatus;
+
+  /** Optional planned window (V025) — informational, never gates enrollment. */
+  @Column({ name: 'start_date', type: 'date', nullable: true })
+  startDate!: string | null;
+
+  @Column({ name: 'end_date', type: 'date', nullable: true })
+  endDate!: string | null;
 
   @Column({ name: 'sort_order', type: 'int', default: 0 })
   sortOrder!: number;
@@ -127,6 +151,16 @@ export class Activity {
 
   @Column({ name: 'discontinue_reason', type: 'text', nullable: true })
   discontinueReason!: string | null;
+
+  // Terminal soft delete (V022): no reactivation path, reason mandatory.
+  @Column({ name: 'deleted_at', type: 'timestamptz', nullable: true })
+  deletedAt!: Date | null;
+
+  @Column({ name: 'deleted_by', type: 'uuid', nullable: true })
+  deletedBy!: string | null;
+
+  @Column({ name: 'delete_reason', type: 'text', nullable: true })
+  deleteReason!: string | null;
 
   @Column({ name: 'created_by', type: 'uuid', nullable: true })
   createdBy!: string | null;
@@ -192,7 +226,7 @@ export class EventOccurrence {
   @JoinColumn({ name: 'coordinator_id' })
   coordinator!: Coordinator;
 
-  @Column({ type: 'enum', enumName: 'event_status', enum: ['draft', 'upcoming', 'completed', 'cancelled'], default: 'draft' })
+  @Column({ type: 'enum', enumName: 'event_status', enum: ['draft', 'upcoming', 'inprogress', 'completed', 'cancelled'], default: 'draft' })
   status!: EventStatus;
 
   @Column({ name: 'cancelled_at', type: 'timestamptz', nullable: true })
@@ -223,7 +257,7 @@ export class EventOccurrence {
 }
 
 /**
- * A broadcast. `event_id` NULL means it covers the whole programme; set means it
+ * A broadcast. `event_id` NULL means it covers the whole program; set means it
  * announces one specific occurrence.
  */
 @Entity('announcements')

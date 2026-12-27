@@ -107,7 +107,7 @@ export function TrainingView() {
         }}
       >
         <Tab label={`📄 Materials (${training.materials.length})`} value="materials" />
-        <Tab label={`✎ Quiz (${training.questions.length})`} value="quiz" />
+        <Tab label={`✏️ Quiz (${training.questions.length})`} value="quiz" />
       </Tabs>
 
       {error && (
@@ -199,7 +199,7 @@ export function TrainingView() {
 
       {tab === 'quiz' && phase.step === 'idle' && !training.myStatus?.currentlyPassed && (
         <Paper variant="outlined" sx={{ p: 5, borderRadius: 4, textAlign: 'center', bgcolor: 'rgba(255,255,255,0.7)' }}>
-          <Typography sx={{ fontSize: '2rem' }}>✎</Typography>
+          <Typography sx={{ fontSize: '2rem' }}>✏️</Typography>
           <Typography variant="h3" sx={{ fontSize: '1.4rem', mb: 1 }}>
             Ready to take the quiz?
           </Typography>
@@ -221,7 +221,7 @@ export function TrainingView() {
           <LinearProgress
             variant="determinate"
             value={(answered / questions.length) * 100}
-            sx={{ height: 8, borderRadius: 999, mb: 2, bgcolor: 'rgba(19,35,37,0.08)', '& .MuiLinearProgress-bar': { bgcolor: tokens.accent, borderRadius: 999 } }}
+            sx={{ height: 8, borderRadius: 999, mb: 2, bgcolor: 'rgba(31,43,54,0.08)', '& .MuiLinearProgress-bar': { bgcolor: tokens.accent, borderRadius: 999 } }}
           />
           <Box sx={{ display: 'grid', gap: 2 }}>
             {questions.map((q, qi) => (

@@ -16,6 +16,8 @@ import { useQuery } from '@tanstack/react-query';
 import axios from 'axios';
 import { API_BASE_URL, api } from '@/api/client';
 import { authErrorMessage, isMissingAccount, useAuth, type SessionUser } from '@/app/auth';
+import { emailError } from '@/app/validation';
+import { PasswordField } from '@/components/PasswordField';
 
 interface PublicStats {
   stats: { volunteers: number; active_programs: number; attendance_pct: string; hours: string };
@@ -63,9 +65,22 @@ export function Landing() {
     e.preventDefault();
     setError(null);
     setOfferSignup(false);
+    const badEmail = emailError(email, true);
+    if (badEmail) {
+      setError(badEmail);
+      return;
+    }
     setBusy(true);
     try {
       if (tab === 'signup') {
+        // Staff addresses never self-register — the API refuses them too
+        // (STAFF_EMAIL); catching it here just saves the trip.
+        if (/@(?:[a-z0-9-]+\.)*parinaam\.org$/i.test(email)) {
+          setError(
+            'Parinaam staff addresses cannot register as volunteers. Ask an administrator to create your account.',
+          );
+          return;
+        }
         // No account is created here. Registration is atomic — credentials
         // travel (in memory only) to the profile form and are written with it.
         const { data } = await api.post<{ available: boolean }>('/auth/check-email', { email });
@@ -94,7 +109,10 @@ export function Landing() {
     <Container maxWidth="xl" sx={{ minHeight: '100vh', display: 'flex', alignItems: 'center' }}>
       <Grid container spacing={6} sx={{ py: 6, alignItems: 'center', width: '100%' }}>
         <Grid size={{ xs: 12, md: 7 }}>
-          <Box component="img" src="/parinaam-logo.svg" alt="Parinaam Volunteer Management" sx={{ height: 60, display: 'block', mb: 1 }} />
+          {/* The logo IS the way back — it links to the public impact page. */}
+          <RouterLink to="/" aria-label="Parinaam — go to the impact page">
+            <Box component="img" src="/parinaam-logo.svg" alt="Parinaam Volunteer Management" sx={{ height: 60, display: 'block', mb: 1 }} />
+          </RouterLink>
           <Typography
             variant="h1"
             sx={{ fontSize: 'clamp(3rem, 6vw, 5.5rem)', maxWidth: '12ch', mt: 1 }}
@@ -129,7 +147,7 @@ export function Landing() {
             sx={{
               p: 3,
               borderRadius: 6,
-              bgcolor: 'rgba(255,252,247,0.82)',
+              bgcolor: 'rgba(255,255,255,0.82)',
               backdropFilter: 'blur(18px)',
             }}
           >
@@ -142,7 +160,7 @@ export function Landing() {
               }}
               variant="fullWidth"
               sx={{
-                bgcolor: 'rgba(19,35,37,0.06)',
+                bgcolor: 'rgba(31,43,54,0.06)',
                 borderRadius: 999,
                 minHeight: 0,
                 p: 0.5,
@@ -196,9 +214,8 @@ export function Landing() {
                   onChange={(e) => setEmail(e.target.value)}
                   autoComplete="email"
                 />
-                <TextField
+                <PasswordField
                   label="Password"
-                  type="password"
                   required
                   fullWidth
                   value={password}

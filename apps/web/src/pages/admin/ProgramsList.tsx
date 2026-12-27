@@ -1,8 +1,10 @@
 import { Box, Button, Paper, Typography } from '@mui/material';
+import { useDebouncedValue } from '@/app/use-debounced';
 import { useState } from 'react';
 import { Link as RouterLink, useNavigate } from 'react-router-dom';
 import { usePrograms } from '@/api/admin';
 import { EmptyState, FilterBar, PageShell, StatusPill } from '@/components';
+import { useAuth } from '@/app/auth';
 
 function fmtDate(iso: string | null): string {
   if (!iso) return '—';
@@ -14,18 +16,28 @@ function fmtDate(iso: string | null): string {
 }
 
 export function ProgramsList() {
+  // Field coordinators see this page read-only — the API enforces the same.
+  const readOnly = useAuth().user?.role === 'field_coordinator';
+
   const [q, setQ] = useState('');
   const [status, setStatus] = useState('all');
   const navigate = useNavigate();
-  const { data: programs = [], isLoading } = usePrograms(q, status);
+  // Live search (debounced; previous rows kept while loading) over all rows;
+  // the status options are the data's own distinct statuses (Round 39).
+  const dq = useDebouncedValue(q);
+  const { data: allPrograms = [], isLoading } = usePrograms(dq, 'all');
+  const statuses = [...new Set(allPrograms.map((p) => p.status))].sort();
+  const programs = allPrograms.filter((p) => status === 'all' || p.status === status);
 
   return (
     <PageShell
       title="Programs"
       actions={
-        <Button component={RouterLink} to="/admin/programs/new" variant="pill">
-          + New Program
-        </Button>
+        readOnly ? undefined : (
+          <Button component={RouterLink} to="/admin/programs/new" variant="pill">
+            + New Program
+          </Button>
+        )
       }
     >
       <FilterBar
@@ -37,9 +49,7 @@ export function ProgramsList() {
             onChange: setStatus,
             options: [
               { value: 'all', label: 'All' },
-              { value: 'active', label: 'Active' },
-              { value: 'draft', label: 'Draft' },
-              { value: 'discontinued', label: 'Discontinued' },
+              ...statuses.map((s) => ({ value: s, label: s[0].toUpperCase() + s.slice(1) })),
             ],
           },
         ]}
@@ -61,8 +71,8 @@ export function ProgramsList() {
               bgcolor: 'rgba(255,255,255,0.85)',
               cursor: 'pointer',
               transition: 'box-shadow 160ms ease, transform 160ms ease',
-              opacity: p.status === 'discontinued' ? 0.65 : 1,
-              '&:hover': { boxShadow: '0 8px 24px rgba(19,35,37,0.10)', transform: 'translateY(-1px)' },
+              opacity: p.status === 'discontinued' || p.status === 'deleted' ? 0.65 : 1,
+              '&:hover': { boxShadow: '0 8px 24px rgba(31,43,54,0.10)', transform: 'translateY(-1px)' },
             }}
           >
             <Box sx={{ display: 'flex', justifyContent: 'space-between', gap: 2, flexWrap: 'wrap' }}>
@@ -86,7 +96,9 @@ export function ProgramsList() {
               <Box sx={{ textAlign: 'right', flexShrink: 0 }}>
                 <Typography sx={{ fontSize: '0.85rem', color: 'text.secondary' }}>
                   {p.activeActivities} activit{p.activeActivities === 1 ? 'y' : 'ies'} ·{' '}
-                  {p.upcomingEvents} upcoming session{p.upcomingEvents === 1 ? '' : 's'}
+                  {p.upcomingEvents} upcoming session{p.upcomingEvents === 1 ? '' : 's'} ·{' '}
+                  {p.inprogressEvents > 0 ? `${p.inprogressEvents} in progress · ` : ''}
+                  {p.completedEvents} completed session{p.completedEvents === 1 ? '' : 's'}
                 </Typography>
                 <Typography sx={{ fontSize: '0.85rem', color: 'text.secondary', mt: 0.25 }}>
                   next: {fmtDate(p.nextEventDate)}

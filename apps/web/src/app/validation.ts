@@ -1,3 +1,6 @@
+/** Mirrors the API's AGE_GROUPS — the only age signal the system stores. */
+export const AGE_GROUPS = ['Under 18', '18-25', '26-35', '36-45', '46-60', '60+'] as const;
+
 /**
  * Validation shared across every form that asks for the same thing.
  *
@@ -33,6 +36,36 @@ export function phoneError(input: string | null | undefined, required = false): 
   return null;
 }
 
+/**
+ * Round 57 — one email rule for every form in the app. Pragmatic shape check
+ * (something@something.tld), mirroring the API's @IsEmail: the point is the
+ * message arriving without a round trip, not re-implementing RFC 5321.
+ */
+const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]{2,}$/;
+
+export function emailError(input: string | null | undefined, required = false): string | null {
+  const raw = (input ?? '').trim();
+  if (raw === '') return required ? 'An email address is required.' : null;
+  if (!EMAIL_RE.test(raw)) return 'Enter a valid email address, like name@example.org.';
+  return null;
+}
+
+/** For comma/space/newline-separated lists (invites, report recipients). */
+export function emailListError(input: string | null | undefined, required = false): string | null {
+  const raw = (input ?? '').trim();
+  if (raw === '') return required ? 'At least one email address is required.' : null;
+  const bad = raw
+    .split(/[\s,;]+/)
+    .filter(Boolean)
+    .filter((e) => !EMAIL_RE.test(e));
+  if (bad.length > 0) {
+    return bad.length === 1
+      ? `"${bad[0]}" is not a valid email address.`
+      : `${bad.length} entries are not valid email addresses (first: "${bad[0]}").`;
+  }
+  return null;
+}
+
 /** What we send once it passes: the bare ten digits. */
 export function phoneForApi(input: string | null | undefined): string | undefined {
   const raw = (input ?? '').trim();
@@ -52,7 +85,7 @@ export interface RequiredProfileFields {
   firstName?: string | null;
   lastName?: string | null;
   gender?: string | null;
-  dateOfBirth?: string | null;
+  ageGroup?: string | null;
   city?: string | null;
   state?: string | null;
   phone?: string | null;
@@ -64,7 +97,7 @@ const LABELS: Record<keyof RequiredProfileFields, string> = {
   firstName: 'First name',
   lastName: 'Last name',
   gender: 'Gender',
-  dateOfBirth: 'Date of birth',
+  ageGroup: 'Age group',
   city: 'City',
   state: 'State',
   phone: 'Phone number',
@@ -77,12 +110,6 @@ export function validateProfile(form: RequiredProfileFields): ProfileErrors {
     if (String(form[key] ?? '').trim() === '') {
       problems[key] = `${LABELS[key]} is required.`;
     }
-  }
-
-  // A future date of birth is a typo, not a person.
-  const dob = String(form.dateOfBirth ?? '').trim();
-  if (dob !== '' && dob > new Date().toISOString().slice(0, 10)) {
-    problems.dateOfBirth = 'A date of birth cannot be in the future.';
   }
 
   const badPhone = phoneError(form.phone, true);

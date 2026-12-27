@@ -18,10 +18,11 @@ import {
 } from '@mui/material';
 import { useMutation, useQueryClient } from '@tanstack/react-query';
 import { useSnackbar } from 'notistack';
+import { emailListError } from '@/app/validation';
 import { useState } from 'react';
 import { ScheduledReportRow, useScheduledReports } from '@/api/analytics';
 import { api, asApiError } from '@/api/client';
-import { ConfirmDialog, EmptyState, PageShell, SortableCell, useTableSort } from '@/components';
+import { ConfirmDialog, EmptyState, PageShell, SortableCell, useColumnFilters, useTableSort } from '@/components';
 import { tokens } from '@/theme';
 
 interface FormState {
@@ -61,7 +62,11 @@ export function ScheduledReportsPage() {
   const queryClient = useQueryClient();
   const { enqueueSnackbar } = useSnackbar();
   const { data } = useScheduledReports();
-  const { sorted, sort, toggle: sortBy } = useTableSort(data, {
+  const cf = useColumnFilters(data, {
+    cadence: (r) => r.frequency,
+    status: (r) => (r.isActive ? 'Active' : 'Paused'),
+  });
+  const { sorted, sort, toggle: sortBy } = useTableSort(cf.filtered, {
     name: (r) => r.name,
     cadence: (r) => `${r.frequency} ${r.sendTime}`,
     recipients: (r) => r.recipients,
@@ -151,11 +156,11 @@ export function ScheduledReportsPage() {
             <TableHead>
               <TableRow>
                 <SortableCell sortKey="name" sort={sort} onSort={sortBy}>Schedule</SortableCell>
-                <SortableCell sortKey="cadence" sort={sort} onSort={sortBy}>Cadence</SortableCell>
+                <SortableCell sortKey="cadence" sort={sort} onSort={sortBy} filter={cf.filterFor('cadence')}>Cadence</SortableCell>
                 <SortableCell sortKey="recipients" sort={sort} onSort={sortBy}>Recipients</SortableCell>
                 <SortableCell sortKey="nextRun" sort={sort} onSort={sortBy}>Next run</SortableCell>
-                <SortableCell sortKey="status" sort={sort} onSort={sortBy}>Status</SortableCell>
-                <TableCell align="right">Actions</TableCell>
+                <SortableCell sortKey="status" sort={sort} onSort={sortBy} filter={cf.filterFor('status')}>Status</SortableCell>
+                <TableCell>Actions</TableCell>
               </TableRow>
             </TableHead>
             <TableBody>
@@ -190,14 +195,14 @@ export function ScheduledReportsPage() {
                         px: 1.25,
                         py: 0.4,
                         borderRadius: 999,
-                        bgcolor: row.isActive ? 'rgba(29,107,77,0.12)' : 'rgba(19,35,37,0.08)',
+                        bgcolor: row.isActive ? 'rgba(30,127,79,0.12)' : 'rgba(31,43,54,0.08)',
                         color: row.isActive ? tokens.success : 'text.secondary',
                       }}
                     >
                       {row.isActive ? '● Active' : '⏸ Paused'}
                     </Typography>
                   </TableCell>
-                  <TableCell align="right" sx={{ whiteSpace: 'nowrap' }}>
+                  <TableCell sx={{ whiteSpace: 'nowrap' }}>
                     <Button size="small" variant="pillOutlined" sx={{ px: 1.25, py: 0.3, mr: 0.5 }}
                       disabled={runNow.isPending}
                       onClick={() => runNow.mutate(row.id)}>
@@ -219,7 +224,7 @@ export function ScheduledReportsPage() {
                           recipients: row.recipients,
                         })
                       }>
-                      ✎ Edit
+                      ✏️ Edit
                     </Button>
                     <Button size="small" variant="pillOutlined" sx={{ px: 1.25, py: 0.3, color: tokens.accentStrong }}
                       onClick={() => setDeleting(row)}>
@@ -250,7 +255,8 @@ export function ScheduledReportsPage() {
               <TextField select label="Report" value={form.reportType}
                 onChange={(e) => setForm({ ...form, reportType: e.target.value })}>
                 <MenuItem value="volunteers">Volunteer summary</MenuItem>
-                <MenuItem value="programs">Programme summary</MenuItem>
+                <MenuItem value="programs">Program summary</MenuItem>
+                <MenuItem value="consolidated">Consolidated (sessions × participants)</MenuItem>
               </TextField>
               <TextField select label="Format" value={form.format}
                 onChange={(e) => setForm({ ...form, format: e.target.value })}>
@@ -270,7 +276,11 @@ export function ScheduledReportsPage() {
             </Box>
             <TextField
               label="Recipients"
-              helperText="Comma-separated email addresses"
+              error={!!form.recipients.trim() && emailListError(form.recipients) !== null}
+              helperText={
+                (form.recipients.trim() && emailListError(form.recipients)) ||
+                'Comma-separated email addresses'
+              }
               value={form.recipients}
               onChange={(e) => setForm({ ...form, recipients: e.target.value })}
               placeholder="funders@parinaam.org, director@parinaam.org"
@@ -281,7 +291,7 @@ export function ScheduledReportsPage() {
           <Button variant="pillOutlined" onClick={() => setForm(null)}>Cancel</Button>
           <Button
             variant="pill"
-            disabled={!form?.name || !form?.recipients || save.isPending}
+            disabled={!form?.name || emailListError(form?.recipients, true) !== null || save.isPending}
             onClick={() => form && save.mutate(form)}
           >
             {save.isPending ? 'Saving…' : 'Save schedule'}

@@ -1,14 +1,14 @@
 import {
+  Alert,
   Box,
-  Button,
   Chip,
   Grid2 as Grid,
   Paper,
   Typography,
 } from '@mui/material';
-import { useNavigate, useParams } from 'react-router-dom';
+import { useParams } from 'react-router-dom';
 import { useSession } from '@/api/volunteer';
-import { PageShell, StatTile } from '@/components';
+import { PageShell, StatTile, StatusPill } from '@/components';
 import { useEnrollFlow } from '@/components/EnrollFlow';
 import { SessionCard } from '@/components/SessionCard';
 
@@ -23,7 +23,6 @@ function fmtDate(iso: string): string {
 
 export function SessionDetailPage() {
   const { id } = useParams<{ id: string }>();
-  const navigate = useNavigate();
   const { data: session, isLoading } = useSession(id);
   const { onEnroll, onWithdraw, onLeaveWaitlist, dialogs } = useEnrollFlow();
 
@@ -38,7 +37,18 @@ export function SessionDetailPage() {
   return (
     <PageShell
       title={session.name}
+      actions={<StatusPill status={session.isDeleted ? 'deleted' : session.status} />}
     >
+      {/* A deleted/cancelled session says so plainly — enrolled or not, a
+          volunteer landing here sees what happened instead of a dead page. */}
+      {session.status === 'cancelled' && (
+        <Alert severity={session.isDeleted ? 'error' : 'warning'} sx={{ mb: 2, borderRadius: 3 }}>
+          {session.isDeleted
+            ? 'This session was deleted by Parinaam. It has been removed from your calendar — no action is needed from you.'
+            : `This session was cancelled${session.cancelReason ? `: ${session.cancelReason}` : '.'}`}
+        </Alert>
+      )}
+
       <Grid container spacing={2} sx={{ mb: 3 }}>
         <Grid size={{ xs: 6, md: 2 }}>
           <StatTile label="Date" value={fmtDate(session.date)} />
@@ -76,7 +86,7 @@ export function SessionDetailPage() {
                 variant="outlined"
                 sx={{ px: 1.5, py: 1, borderRadius: 2, display: 'flex', alignItems: 'center', gap: 1, bgcolor: 'rgba(255,255,255,0.7)' }}
               >
-                <Typography sx={{ fontWeight: 700, color: t.held ? '#1d6b4d' : '#bc5328' }}>
+                <Typography sx={{ fontWeight: 700, color: t.held ? '#1E7F4F' : '#1B6EA0' }}>
                   {t.held ? '✓' : '!'}
                 </Typography>
                 <Typography sx={{ fontSize: '0.9rem', flex: 1 }}>
@@ -116,12 +126,6 @@ export function SessionDetailPage() {
           />
         </Grid>
       </Grid>
-
-      <Box sx={{ mt: 3, textAlign: 'right' }}>
-        <Button variant="pillOutlined" onClick={() => navigate(-1)}>
-          ← Back
-        </Button>
-      </Box>
 
       {dialogs}
     </PageShell>

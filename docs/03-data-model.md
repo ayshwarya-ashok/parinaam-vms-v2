@@ -79,7 +79,11 @@ actually happens. Backs BR-13.
 
 ### `volunteers`
 One-to-one with `users`. `volunteers_csr_org_chk` enforces BR-01 in the schema: a CSR volunteer
-must reference an organization and an Individual must not. `phase` is **derived** — owned by
+must reference an organization; an Individual may optionally reference one as an affiliation
+(V017 — originally Individuals could not). `age_group` (V021) replaced `date_of_birth` — six buckets, never a birth date; the DOB column and its CHECK were dropped. `sub_category` (V018) refines Individuals only —
+`'Student'` is its sole value — and `institution` (the label of a `reference_values`
+`INSTITUTION` row, denormalized) exists only on students; both are CHECK-guarded.
+`phase` is **derived** — owned by
 `fn_recompute_volunteer_phase()`, with `Inactive` the one value the function will not overwrite.
 `email_opt_in` governs announcements only; transactional mail ignores it.
 
@@ -397,10 +401,10 @@ scheduled_reports ──1:M── report_runs
 
 ---
 
-## Schema changes since v1 (V010–V012)
+## Schema changes since v1 (V010–V016)
 
-The body of this document describes the schema as designed (V001–V009, 36 tables). Three
-migrations landed afterwards; the live schema is **37 tables**.
+The body of this document describes the schema as designed (V001–V009, 36 tables). Seven
+migrations landed afterwards; the live schema is **40 tables**.
 
 **V010 — email attachments live on the outbox row.** `email_logs.attachment_url/-name`:
 attachments used to travel as transient queue-job data, so an outbox-sweep retry re-sent the
@@ -423,10 +427,37 @@ stale hours produced a certificate source reading "2.75 hours across 0 sessions"
 carry the same filter. `v_volunteer_report_summary` additionally excludes erased volunteers
 (`…@erased.invalid`), whose rows are anonymised husks.
 
+**V013 — beneficiary communities.** `beneficiary_communities` (name unique, city,
+active/archived — archive, never delete) and the `event_communities` junction. Every
+published session must serve ≥1 community; the rule lives in the service (a cross-table
+CHECK cannot express it). Pre-V013 events backfilled to a seeded default.
+
+**V014 — session phases and the derived lifecycle.** `event_status` gained `inprogress`;
+new enums `phase_status` and `phase_responsibility`; new table `event_phases` (day or
+date-range, parinaam/partner/collab ownership, a named `partner_lead_volunteer_id`, two
+completion-mark pairs, audited override columns). `fn_recompute_event_phase_status` is the
+only writer of a phased session's status: all phases complete → completed, any started →
+inprogress; sessions with zero phases keep the manual lifecycle untouched.
+
+**V015 — visit-level attendance.** `attendance_records` gained `phase_id` and
+`visit_date`; the one-per-session UNIQUE became two partial indexes — classic rows stay
+unique per (event, volunteer) where `phase_id IS NULL`, visit rows are unique per
+(volunteer, phase, visit_date) and are presence-only by CHECK. The V012 views were rewritten
+so session counts are DISTINCT while hours stay plain SUMs (certificate totals span all
+phases of a session).
+
+**V016 — item-4 close-out.** `certificates.memento_note` (the tangible-gift record noted at
+issue time and mentioned in the certificate email); `photo_source` gains
+`volunteer_feedback` and `event_photos.feedback_id` links a photo to the feedback
+submission that carried it (volunteers may attach up to two EXIF-stripped photos to their
+own feedback).
+
 **Seeds added:** S003 (a fully-worked activity: completed sessions with mixed attendance
-sources, a full upcoming session with a real waitlist, a draft) and S004 (completes volunteer
+sources, a full upcoming session with a real waitlist, a draft), S004 (completes volunteer
 identity fields the mandatory-field rule requires; normalises phones to bare ten digits;
-never touches erased records).
+never touches erased records) and S005 (the four client-document scenarios — see
+`08-phased-sessions-and-communities.md` §4 — including the seven-phase Chote Kadam mentor
+journey with a logged visit, codes EVT-2026-0201…0205).
 
 **Semantics established post-design:** enrolling requires `registration_status = 'approved'`;
 attendance records for non-enrolled volunteers require an explicit walk-in and an

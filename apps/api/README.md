@@ -13,24 +13,33 @@ src/
   app.module.ts           module registry + the global guard order
   config/                 zod-validated env (env.schema.ts) — boot fails on a bad variable
   common/                 guards, decorators, UuidPipe, BusinessException catalog
-  database/               TypeORM data source (synchronize: false) + entities/ (37 tables)
+  database/               TypeORM data source (synchronize: false) + entities/ (40 tables)
   assets/                 parinaam-logo.png (embedded into certificate PDFs)
   modules/
     auth/                 login, atomic register, refresh rotation, argon2id (bcrypt upgrades on login)
-    volunteers/           profiles, admin directory, registration review, erasure
-    programs/             programme → activity → event admin, publish/cancel/complete, coordinators
-    enrollments/          enroll/waitlist/withdraw — BR-05/06/10/11/17 live here
+    volunteers/           profiles, admin directory, registration review, erasure,
+                          welcome-back on reactivation, bulk corporate invites,
+                          XLSX bulk import (+ template) and single admin-create
+    programs/             programme → activity → event admin, publish/cancel/complete, coordinators,
+                          session phases (ownership, marks, audited overrides), pre-session email sweep
+    enrollments/          enroll/waitlist/withdraw — BR-05/06/10/11/17 live here; volunteer browse
+    communities/          beneficiary communities — admin CRUD, >=1 per published session
     trainings/            catalog, materials, server-scored quizzes, retake/supersede rules
-    attendance/           signed link tokens (BR-13), session record, admin corrections, walk-ins
-    certificates/         per-programme certificates, pdf-lib renderer, issue/resend/reissue
-    feedback/             per-occurrence ratings, tags, testimonial publishing (BR-16)
-    analytics/ reports/   dashboard payload; CSV/Excel/PDF exports; scheduled reports + dispatcher
+    attendance/           signed link tokens (BR-13), session record, admin corrections, walk-ins,
+                          visit-level records on phased sessions (one per volunteer/phase/day),
+                          sponsor thank-you pack on completed sessions
+    certificates/         per-programme certificates, pdf-lib renderer, issue/resend/reissue,
+                          optional memento note at issue time
+    feedback/             per-occurrence ratings, tags, testimonial publishing (BR-16),
+                          volunteer photo uploads (EXIF-stripped, owner-guarded)
+    analytics/ reports/   dashboard payload; CSV/Excel/PDF exports (incl. the annual calendar);
+                          scheduled reports + dispatcher
     notifications/        the transactional outbox, Handlebars templates, n8n client, webhooks
     storage/              local-disk file store + HMAC-signed URLs (/files/signed)
     public/ reference/    unauthenticated impact aggregates; option catalogs for forms
     health/ internal/     liveness/readiness + /metrics (Prometheus); dev-only test endpoints
 scripts/
-  authz-matrix.mjs        53 endpoints × 3 roles asserted against the LIVE api — run after route changes
+  authz-matrix.mjs        77 endpoints × 3 roles (231 checks) asserted against the LIVE api — run after route changes
   migrate.ts              apply pending migrations against a running database
 ```
 
@@ -65,6 +74,7 @@ node scripts/authz-matrix.mjs                    # from apps/api/ — full authz
 curl localhost:3001/api/v1/health/ready          # db + redis + n8n
 ```
 
-Swagger lives at `http://localhost:3001/api/docs`. The full endpoint contract is
+Swagger lives at `http://localhost:3001/api/docs` (the API is also reachable through the
+Caddy front door as `http://localhost:8090/api/v1`). The full endpoint contract is
 `docs/04-api-specification.md`; the rules the endpoints enforce are `docs/01-design-document.md`
 §10 and the post-MVP deltas in `docs/07-post-mvp-refinements.md`.

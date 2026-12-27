@@ -16,6 +16,7 @@ import {
   TableHead,
   TableRow,
   TextField,
+  Tooltip,
   Typography,
 } from '@mui/material';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
@@ -25,13 +26,18 @@ import { useParams } from 'react-router-dom';
 import { api, asApiError } from '@/api/client';
 import { useDynamicCrumbs } from '@/app/breadcrumbs';
 import {
+  ConfirmDialog,
   EmptyState,
   PageShell,
   SortableCell,
   StatTile,
   StatusPill,
+  useColumnFilters,
   useTableSort,
+  VolunteerPicker,
 } from '@/components';
+import type { PickerVolunteer } from '@/components';
+import { emailError } from '@/app/validation';
 import { tokens } from '@/theme';
 
 const ABSENCE_REASONS = [
@@ -76,7 +82,7 @@ interface SessionRecordPayload {
     duration_hours: string | null;
     location: string | null;
     city: string | null;
-    status: 'draft' | 'upcoming' | 'completed' | 'cancelled';
+    status: 'draft' | 'upcoming' | 'inprogress' | 'completed' | 'cancelled';
     max_slots: number | null;
     cancel_reason: string | null;
     activity_id: string;
@@ -109,6 +115,12 @@ interface SessionRecordPayload {
     submittedAt: string;
   } | null;
   photos: Array<{ id: string; caption: string | null }>;
+  preSession: {
+    details_sent: number;
+    details_last_at: string | null;
+    reminder_sent: number;
+    reminder_last_at: string | null;
+  };
   summary: { enrolled: number; submitted: number; attended: number; totalHours: number };
 }
 
@@ -116,8 +128,21 @@ interface EditState {
   row: RosterRow;
   attended: boolean;
   hours: string;
+  arrivalTime: string;
+  departureTime: string;
   notes: string;
   absenceReason: string;
+  absenceDetail: string;
+}
+
+/** The same math the volunteer form's server side applies, for live preview. */
+function hoursBetween(arrival: string, departure: string): number | null {
+  if (!arrival || !departure) return null;
+  const [ah, am] = arrival.split(':').map(Number);
+  const [dh, dm] = departure.split(':').map(Number);
+  const minutes = dh * 60 + dm - (ah * 60 + am);
+  if (!Number.isFinite(minutes) || minutes <= 0) return null;
+  return Math.round((minutes / 60) * 100) / 100;
 }
 
 function fmtDate(iso: string): string {
@@ -154,8 +179,25 @@ export function SessionRecord() {
   const { id } = useParams<{ id: string }>();
   const [edit, setEdit] = useState<EditState | null>(null);
   const [walkInOpen, setWalkInOpen] = useState(false);
-  const [walkInVolunteer, setWalkInVolunteer] = useState('');
-  const [walkInHours, setWalkInHours] = useState('');
+  const [enrollOpen, setEnrollOpen] = useState(false);
+  const [enrollVolunteer, setEnrollVolunteer] = useState<PickerVolunteer | null>(null);
+  const [walkInVolunteer, setWalkInVolunteer] = useState<PickerVolunteer | null>(null);
+  // Same details as the emailed form (Round 46): arrival/departure, hours derived.
+  const [walkInArrival, setWalkInArrival] = useState('');
+  const [walkInDeparture, setWalkInDeparture] = useState('');
+  // Staff submission/override of the Field Coordinator Report (Round 46).
+  const [reportOpen, setReportOpen] = useState(false);
+  const [reportForm, setReportForm] = useState({
+    status: 'completed',
+    actualStartTime: '',
+    actualEndTime: '',
+    volunteersPresent: '',
+    beneficiariesReached: '',
+    highlights: '',
+    challenges: '',
+    notes: '',
+  });
+  const [reportImages, setReportImages] = useState<File[]>([]);
   const queryClient = useQueryClient();
   const { enqueueSnackbar } = useSnackbar();
 
@@ -170,11 +212,18 @@ export function SessionRecord() {
       ? [
           { label: 'Field Execution', to: '/admin/field-execution' },
           { label: data.event.program_name, to: `/admin/programs/${data.event.program_id}` },
+          { label: data.event.activity_name, to: `/admin/activities/${data.event.activity_id}` },
         ]
       : null,
   );
 
-  const roster = useTableSort(data?.roster, {
+  // Column funnels (Round 39) for the two categorical roster columns.
+  const rosterCf = useColumnFilters(data?.roster, {
+    attended: (r) =>
+      r.record_id === null ? 'Not submitted' : r.attended ? 'Present' : 'Absent',
+    source: (r) => (r.source ? SOURCE_LABEL[r.source] : '—'),
+  });
+  const roster = useTableSort(rosterCf.filtered, {
     volunteer: (r) => `${r.first_name} ${r.last_name}`,
     enrolledAt: (r) => r.enrolled_at,
     skills: (r) => r.enrollment_skills,
@@ -183,30 +232,18 @@ export function SessionRecord() {
     source: (r) => r.source,
   });
 
-  // Active, approved volunteers — the only people an admin may record as
-  // walk-ins. Fetched lazily: most sessions never need it.
-  const { data: activeVolunteers } = useQuery({
-    queryKey: ['walk-in-candidates'],
-    queryFn: async () =>
-      (
-        await api.get<{ data: Array<{ id: string; firstName: string; lastName: string; email: string }> }>(
-          '/volunteers',
-          { params: { registrationStatus: 'approved', limit: 100 } },
-        )
-      ).data.data,
-    enabled: walkInOpen,
-  });
-
+  // People already on the roster are hidden from both pickers — enrolling or
+  // recording them again is never what the staff member means.
   const rosterIds = new Set((data?.roster ?? []).map((r) => r.volunteer_id));
-  const walkInCandidates = (activeVolunteers ?? []).filter((v) => !rosterIds.has(v.id));
 
   const recordWalkIn = useMutation({
     mutationFn: async () =>
       (
         await api.post(`/events/${id}/attendance`, {
-          volunteerId: walkInVolunteer,
+          volunteerId: walkInVolunteer?.id,
           attended: true,
-          hoursContributed: Number(walkInHours),
+          arrivalTime: walkInArrival,
+          departureTime: walkInDeparture,
           notes: 'Walk-in recorded by admin.',
           walkIn: true,
         })
@@ -214,11 +251,140 @@ export function SessionRecord() {
     onSuccess: () => {
       void queryClient.invalidateQueries({ queryKey: ['session-record', id] });
       setWalkInOpen(false);
-      setWalkInVolunteer('');
-      setWalkInHours('');
+      setWalkInVolunteer(null);
+      setWalkInArrival('');
+      setWalkInDeparture('');
       enqueueSnackbar('Walk-in recorded', { variant: 'success' });
     },
     onError: (err) => enqueueSnackbar(asApiError(err)?.message ?? 'Could not record the walk-in', { variant: 'error' }),
+  });
+
+  const staffEnroll = useMutation({
+    mutationFn: async () =>
+      (
+        await api.post<{ state: 'enrolled' | 'waitlisted'; waitlistPosition?: number }>(
+          `/events/${id}/enrollments`,
+          { volunteerId: enrollVolunteer?.id },
+        )
+      ).data,
+    onSuccess: (res) => {
+      void queryClient.invalidateQueries({ queryKey: ['session-record', id] });
+      setEnrollOpen(false);
+      setEnrollVolunteer(null);
+      enqueueSnackbar(
+        res.state === 'enrolled'
+          ? 'Enrolled — the volunteer sees it on their dashboard and got the confirmation email'
+          : `Session is full — added to the waitlist at #${res.waitlistPosition}`,
+        { variant: res.state === 'enrolled' ? 'success' : 'info' },
+      );
+    },
+    onError: (err) =>
+      enqueueSnackbar(asApiError(err)?.message ?? 'Could not enroll the volunteer', { variant: 'error' }),
+  });
+
+  const [removeTarget, setRemoveTarget] = useState<{ id: string; name: string } | null>(null);
+  const staffUnenroll = useMutation({
+    mutationFn: async (volunteerId: string) =>
+      (await api.delete<{ withdrawn: boolean; promoted: number }>(`/events/${id}/enrollments/${volunteerId}`)).data,
+    onSuccess: (res) => {
+      void queryClient.invalidateQueries({ queryKey: ['session-record', id] });
+      setRemoveTarget(null);
+      enqueueSnackbar(
+        res.promoted > 0
+          ? 'Unenrolled — the volunteer has been emailed, and the waitlist head took the seat'
+          : 'Unenrolled — the volunteer has been emailed',
+        { variant: 'success' },
+      );
+    },
+    onError: (err) =>
+      enqueueSnackbar(asApiError(err)?.message ?? 'Could not unenroll the volunteer', { variant: 'error' }),
+  });
+
+  const [sponsorOpen, setSponsorOpen] = useState(false);
+  const [sponsorEmail, setSponsorEmail] = useState('');
+  const [sponsorOrg, setSponsorOrg] = useState('');
+
+  const sponsorPack = useMutation({
+    mutationFn: async () =>
+      (
+        await api.post<{ queued: number; photos: number }>(`/events/${id}/sponsor-pack`, {
+          email: sponsorEmail.trim(),
+          organizationName: sponsorOrg.trim() || undefined,
+        })
+      ).data,
+    onSuccess: (res) => {
+      setSponsorOpen(false);
+      setSponsorEmail('');
+      setSponsorOrg('');
+      enqueueSnackbar(
+        `Sponsor pack queued (${res.photos} photo link${res.photos === 1 ? '' : 's'} included)`,
+        { variant: 'success' },
+      );
+    },
+    onError: (err) =>
+      enqueueSnackbar(asApiError(err)?.message ?? 'Could not send the sponsor pack', { variant: 'error' }),
+  });
+
+  const preSessionSend = useMutation({
+    mutationFn: async (type: 'details' | 'reminder') =>
+      (await api.post<{ queued: number }>(`/events/${id}/pre-session-email`, { type })).data,
+    onSuccess: (res, type) => {
+      void queryClient.invalidateQueries({ queryKey: ['session-record', id] });
+      enqueueSnackbar(
+        res.queued === 0
+          ? 'No enrolled volunteers to email'
+          : `${type === 'details' ? 'Program details' : 'Reminder'} email queued to ${res.queued} volunteer${res.queued === 1 ? '' : 's'}`,
+        { variant: res.queued === 0 ? 'info' : 'success' },
+      );
+    },
+    onError: (err) => enqueueSnackbar(asApiError(err)?.message ?? 'Could not queue the email', { variant: 'error' }),
+  });
+
+  const openReport = () => {
+    const r = data?.report;
+    setReportForm({
+      status: r?.status ?? 'completed',
+      actualStartTime: r?.actualStartTime ? String(r.actualStartTime).slice(0, 5) : '',
+      actualEndTime: r?.actualEndTime ? String(r.actualEndTime).slice(0, 5) : '',
+      volunteersPresent: r?.volunteersPresent != null ? String(r.volunteersPresent) : '',
+      beneficiariesReached: r?.beneficiariesReached != null ? String(r.beneficiariesReached) : '',
+      highlights: r?.highlights ?? '',
+      challenges: r?.challenges ?? '',
+      notes: r?.notes ?? '',
+    });
+    setReportImages([]);
+    setReportOpen(true);
+  };
+
+  const submitReport = useMutation({
+    mutationFn: async () => {
+      const fd = new FormData();
+      fd.append('status', reportForm.status);
+      if (reportForm.actualStartTime) fd.append('actualStartTime', reportForm.actualStartTime);
+      if (reportForm.actualEndTime) fd.append('actualEndTime', reportForm.actualEndTime);
+      fd.append('volunteersPresent', reportForm.volunteersPresent);
+      fd.append('beneficiariesReached', reportForm.beneficiariesReached);
+      if (reportForm.highlights.trim()) fd.append('highlights', reportForm.highlights.trim());
+      if (reportForm.challenges.trim()) fd.append('challenges', reportForm.challenges.trim());
+      if (reportForm.notes.trim()) fd.append('notes', reportForm.notes.trim());
+      for (const img of reportImages.slice(0, 2)) fd.append('images', img);
+      return (
+        await api.post<{ submitted: true; replaced: boolean }>(`/events/${id}/report`, fd, {
+          headers: { 'Content-Type': 'multipart/form-data' },
+        })
+      ).data;
+    },
+    onSuccess: (res) => {
+      void queryClient.invalidateQueries({ queryKey: ['session-record', id] });
+      void queryClient.invalidateQueries({ queryKey: ['dispatches'] });
+      setReportOpen(false);
+      enqueueSnackbar(
+        res.replaced ? 'Coordinator report overridden' : 'Coordinator report submitted',
+        { variant: 'success' },
+      );
+    },
+    onError: (err) =>
+      enqueueSnackbar(asApiError(err)?.message ?? 'Could not save the report', { variant: 'error' }),
   });
 
   const markCompleted = useMutation({
@@ -239,11 +405,18 @@ export function SessionRecord() {
        * a stale value from the previous state must not survive into
        * certificate totals), and a reason travels only with Absent.
        */
+      const bothTimes = state.attended && state.arrivalTime !== '' && state.departureTime !== '';
       const body = {
         attended: state.attended,
-        hoursContributed: state.attended && state.hours !== '' ? Number(state.hours) : undefined,
+        // Arrival/departure define the hours when both are given (the email
+        // form's rule); the plain hours field is the fallback.
+        arrivalTime: bothTimes ? state.arrivalTime : undefined,
+        departureTime: bothTimes ? state.departureTime : undefined,
+        hoursContributed:
+          state.attended && !bothTimes && state.hours !== '' ? Number(state.hours) : undefined,
         notes: state.notes || undefined,
         absenceReason: !state.attended && state.absenceReason ? state.absenceReason : undefined,
+        absenceDetail: !state.attended && state.absenceDetail ? state.absenceDetail : undefined,
       };
       // An existing record is corrected; a missing one is created for the
       // volunteer who never submitted the form.
@@ -280,10 +453,41 @@ export function SessionRecord() {
       description={`${event.code} · ${event.activity_name}`}
       actions={
         <>
-          {event.status === 'upcoming' && String(event.date).slice(0, 10) <= todayIsoLocal() && (
-            <Button variant="pill" disabled={markCompleted.isPending} onClick={() => markCompleted.mutate()}>
-              ✓ Mark completed
-            </Button>
+          {(event.status === 'upcoming' || event.status === 'inprogress') && String(event.date).slice(0, 10) <= todayIsoLocal() && (
+            <Tooltip title="Mark this session as conducted — it then counts in reports and walk-ins can be recorded">
+              <Button variant="pill" disabled={markCompleted.isPending} onClick={() => markCompleted.mutate()}>
+                ✓ Mark completed
+              </Button>
+            </Tooltip>
+          )}
+          {/* Enrollment closes when the date passes (BR-17) — the server
+              would refuse anyway, so don't offer a dead-end button. */}
+          {event.status === 'upcoming' && String(event.date).slice(0, 10) >= todayIsoLocal() && (
+            <Tooltip title="Enroll a volunteer on their behalf — they get the usual confirmation email">
+              <Button variant="pillOutlined" onClick={() => { setEnrollVolunteer(null); setEnrollOpen(true); }}>
+                ＋ Enroll volunteer
+              </Button>
+            </Tooltip>
+          )}
+          {event.status === 'completed' && (
+            <Tooltip title="Email a sponsor the session's outcomes with links to its photos">
+              <Button variant="pillOutlined" onClick={() => setSponsorOpen(true)}>
+                ✉ Send sponsor pack
+              </Button>
+            </Tooltip>
+          )}
+          {(event.status === 'upcoming' || event.status === 'inprogress' || event.status === 'completed') && (
+            <Tooltip
+              title={
+                report
+                  ? "Replace the coordinator's report with your own — the override is audited"
+                  : 'File the Field Coordinator Report yourself — the same fields as the emailed link'
+              }
+            >
+              <Button variant="pillOutlined" onClick={openReport}>
+                {report ? '✏️ Override report' : '📋 Submit report'}
+              </Button>
+            </Tooltip>
           )}
           <StatusPill status={event.status} />
         </>
@@ -294,6 +498,90 @@ export function SessionRecord() {
           This session was cancelled{event.cancel_reason ? `: ${event.cancel_reason}` : '.'}
         </Alert>
       )}
+
+      {event.status === 'upcoming' && String(event.date).slice(0, 10) < todayIsoLocal() && (
+        <Alert severity="info" sx={{ mb: 2, borderRadius: 3 }}>
+          This session&apos;s date has passed, so enrollment is closed. Mark it completed, then
+          record anyone who attended unenrolled as a walk-in.
+        </Alert>
+      )}
+
+      <ConfirmDialog
+        open={removeTarget !== null}
+        title="Unenroll from this session?"
+        danger
+        message={`${removeTarget?.name ?? ''} will be unenrolled and emailed about it. If anyone is waiting, the waitlist head takes the seat automatically.`}
+        confirmLabel="Unenroll"
+        onCancel={() => setRemoveTarget(null)}
+        onConfirm={() => removeTarget && staffUnenroll.mutate(removeTarget.id)}
+      />
+
+      {/* Staff enrollment on a volunteer's behalf: full session -> waitlist,
+          conflicts auto-acknowledged, training gate not enforced (the
+          confirmation email still names anything outstanding). */}
+      <Dialog open={enrollOpen} onClose={() => setEnrollOpen(false)} fullWidth maxWidth="xs">
+        <DialogTitle>Enroll a volunteer</DialogTitle>
+        <DialogContent sx={{ display: 'grid', gap: 2, pt: '8px !important' }}>
+          <Typography sx={{ fontSize: '0.85rem', color: 'text.secondary' }}>
+            Search across every active, approved volunteer. They get the usual confirmation
+            email, and if the session is full they join the waitlist.
+          </Typography>
+          <VolunteerPicker
+            value={enrollVolunteer}
+            onChange={setEnrollVolunteer}
+            excludeIds={rosterIds}
+            autoFocus
+          />
+        </DialogContent>
+        <DialogActions sx={{ px: 3, pb: 2 }}>
+          <Button variant="pillOutlined" onClick={() => setEnrollOpen(false)}>
+            Cancel
+          </Button>
+          <Button
+            variant="pill"
+            disabled={staffEnroll.isPending || !enrollVolunteer}
+            onClick={() => staffEnroll.mutate()}
+          >
+            {staffEnroll.isPending ? 'Enrolling…' : 'Enroll'}
+          </Button>
+        </DialogActions>
+      </Dialog>
+
+      <Dialog open={sponsorOpen} onClose={() => setSponsorOpen(false)} fullWidth maxWidth="xs">
+        <DialogTitle>Send sponsor thank-you pack</DialogTitle>
+        <DialogContent sx={{ display: 'grid', gap: 2, pt: '8px !important' }}>
+          <Typography sx={{ fontSize: '0.85rem', color: 'text.secondary' }}>
+            One email with the session's outcomes — volunteers, hours, beneficiaries, community —
+            plus 7-day links to up to six of its photos.
+          </Typography>
+          <TextField
+            label="Recipient email"
+            required
+            type="email"
+            value={sponsorEmail}
+            error={!!sponsorEmail.trim() && emailError(sponsorEmail) !== null}
+            helperText={sponsorEmail.trim() ? emailError(sponsorEmail) : undefined}
+            onChange={(e) => setSponsorEmail(e.target.value)}
+          />
+          <TextField
+            label="Organization name (optional)"
+            value={sponsorOrg}
+            onChange={(e) => setSponsorOrg(e.target.value)}
+          />
+        </DialogContent>
+        <DialogActions sx={{ px: 3, pb: 2 }}>
+          <Button variant="pillOutlined" onClick={() => setSponsorOpen(false)}>
+            Cancel
+          </Button>
+          <Button
+            variant="pill"
+            disabled={sponsorPack.isPending || emailError(sponsorEmail, true) !== null}
+            onClick={() => sponsorPack.mutate()}
+          >
+            Send pack
+          </Button>
+        </DialogActions>
+      </Dialog>
 
       {/* ── The occurrence itself ───────────────────────────────────────────── */}
       <Paper variant="outlined" sx={{ p: 2.5, borderRadius: 3, mb: 2 }}>
@@ -327,6 +615,35 @@ export function SessionRecord() {
             <Chip size="small" variant="outlined" label={`Capacity ${summary.enrolled}/${event.max_slots}`} />
           )}
         </Box>
+        {event.status !== 'cancelled' && event.status !== 'completed' && (
+          <Box sx={{ display: 'flex', gap: 1, mt: 2, flexWrap: 'wrap', alignItems: 'center' }}>
+            <Typography sx={{ fontSize: '0.8rem', color: 'text.secondary', mr: 0.5 }}>
+              Pre-session emails (T-7 details / T-1 reminder go out automatically — these re-send now):
+            </Typography>
+            <Tooltip title="Email every enrolled volunteer the session details (venue, time, what to bring) now">
+              <Button
+                size="small"
+                variant="pillOutlined"
+                sx={{ px: 1.5, py: 0.25 }}
+                disabled={preSessionSend.isPending}
+                onClick={() => preSessionSend.mutate('details')}
+              >
+                ✉ Send details email{data?.preSession?.details_sent ? ` (${data.preSession.details_sent} sent)` : ''}
+              </Button>
+            </Tooltip>
+            <Tooltip title="Email every enrolled volunteer a day-before reminder now">
+              <Button
+                size="small"
+                variant="pillOutlined"
+                sx={{ px: 1.5, py: 0.25 }}
+                disabled={preSessionSend.isPending}
+                onClick={() => preSessionSend.mutate('reminder')}
+              >
+                ✉ Send reminder email{data?.preSession?.reminder_sent ? ` (${data.preSession.reminder_sent} sent)` : ''}
+              </Button>
+            </Tooltip>
+          </Box>
+        )}
       </Paper>
 
       <Box
@@ -349,7 +666,23 @@ export function SessionRecord() {
               label="Slots left"
               value={event.max_slots !== null ? Math.max(0, event.max_slots - summary.enrolled) : '—'}
             />
-            <StatTile label="Status" value={event.status === 'draft' ? 'Draft' : 'Open'} sub={event.status === 'draft' ? 'not visible to volunteers' : 'accepting enrolments'} />
+            <StatTile
+              label="Status"
+              value={
+                event.status === 'draft'
+                  ? 'Draft'
+                  : String(event.date).slice(0, 10) < todayIsoLocal()
+                    ? 'Closed'
+                    : 'Open'
+              }
+              sub={
+                event.status === 'draft'
+                  ? 'not visible to volunteers'
+                  : String(event.date).slice(0, 10) < todayIsoLocal()
+                    ? 'date has passed'
+                    : 'accepting enrolments'
+              }
+            />
           </>
         ) : (
           <>
@@ -366,9 +699,11 @@ export function SessionRecord() {
           {isUpcoming ? `Enrolled volunteers (${summary.enrolled})` : 'Volunteer attendance'}
         </Typography>
         {!isUpcoming && event.status === 'completed' && (
-          <Button size="small" variant="pillOutlined" sx={{ px: 1.5 }} onClick={() => setWalkInOpen(true)}>
-            + Add walk-in
-          </Button>
+          <Tooltip title="Record attendance for someone who showed up without enrolling">
+            <Button size="small" variant="pillOutlined" sx={{ px: 1.5 }} onClick={() => setWalkInOpen(true)}>
+              + Add walk-in
+            </Button>
+          </Tooltip>
         )}
       </Box>
       <Typography sx={{ fontSize: '0.85rem', color: 'text.secondary', mb: 1 }}>
@@ -385,16 +720,17 @@ export function SessionRecord() {
                 <>
                   <SortableCell sortKey="enrolledAt" sort={roster.sort} onSort={roster.toggle}>Enrolled on</SortableCell>
                   <SortableCell sortKey="skills" sort={roster.sort} onSort={roster.toggle}>Skills offered</SortableCell>
-                  <TableCell align="center">Route</TableCell>
+                  <TableCell>Route</TableCell>
+                  <TableCell>Action</TableCell>
                 </>
               ) : (
                 <>
-                  <SortableCell sortKey="attended" sort={roster.sort} onSort={roster.toggle} align="center">Attended</SortableCell>
-                  <TableCell align="center">Times</TableCell>
-                  <SortableCell sortKey="hours" sort={roster.sort} onSort={roster.toggle} align="right">Hours</SortableCell>
-                  <SortableCell sortKey="source" sort={roster.sort} onSort={roster.toggle}>Logged by</SortableCell>
+                  <SortableCell sortKey="attended" sort={roster.sort} onSort={roster.toggle} filter={rosterCf.filterFor('attended')}>Attended</SortableCell>
+                  <TableCell>Times</TableCell>
+                  <SortableCell sortKey="hours" sort={roster.sort} onSort={roster.toggle}>Hours</SortableCell>
+                  <SortableCell sortKey="source" sort={roster.sort} onSort={roster.toggle} filter={rosterCf.filterFor('source')}>Logged by</SortableCell>
                   <TableCell>Notes</TableCell>
-                  <TableCell align="right">Action</TableCell>
+                  <TableCell>Action</TableCell>
                 </>
               )}
             </TableRow>
@@ -419,17 +755,25 @@ export function SessionRecord() {
                     <TableCell sx={{ fontSize: '0.82rem', color: 'text.secondary', maxWidth: 240 }}>
                       {r.enrollment_skills ?? '—'}
                     </TableCell>
-                    <TableCell align="center">
+                    <TableCell>
                       {r.promoted_from_waitlist ? (
                         <Chip size="small" label="from waitlist" sx={{ height: 20, fontSize: '0.7rem' }} />
                       ) : (
                         <Typography sx={{ fontSize: '0.8rem', color: 'text.secondary' }}>direct</Typography>
                       )}
                     </TableCell>
+                    <TableCell>
+                      <Tooltip title="Remove them from this session — they are emailed, and the waitlist head takes the seat">
+                        <Button size="small" variant="pillOutlined" sx={{ px: 1.5, py: 0.25, color: tokens.accentStrong }}
+                          onClick={() => setRemoveTarget({ id: r.volunteer_id, name: `${r.first_name} ${r.last_name}` })}>
+                          Unenroll
+                        </Button>
+                      </Tooltip>
+                    </TableCell>
                   </>
                 ) : (
                   <>
-                <TableCell align="center">
+                <TableCell>
                   {r.record_id === null ? (
                     <Typography sx={{ fontSize: '0.8rem', color: 'text.secondary' }}>
                       no response
@@ -447,12 +791,12 @@ export function SessionRecord() {
                     </Box>
                   )}
                 </TableCell>
-                <TableCell align="center" sx={{ fontSize: '0.82rem', whiteSpace: 'nowrap' }}>
+                <TableCell sx={{ fontSize: '0.82rem', whiteSpace: 'nowrap' }}>
                   {r.arrival_time
                     ? `${r.arrival_time.slice(0, 5)} – ${r.departure_time?.slice(0, 5) ?? '?'}`
                     : '—'}
                 </TableCell>
-                <TableCell align="right">
+                <TableCell>
                   {r.hours_contributed ? <strong>{Number(r.hours_contributed)}</strong> : '—'}
                 </TableCell>
                 <TableCell>
@@ -463,7 +807,7 @@ export function SessionRecord() {
                       sx={{
                         height: 20,
                         fontSize: '0.7rem',
-                        bgcolor: r.source === 'admin' ? 'rgba(217,108,63,0.14)' : 'rgba(19,35,37,0.07)',
+                        bgcolor: r.source === 'admin' ? 'rgba(30,122,178,0.14)' : 'rgba(31,43,54,0.07)',
                       }}
                     />
                   ) : (
@@ -478,23 +822,34 @@ export function SessionRecord() {
                 <TableCell sx={{ fontSize: '0.78rem', color: 'text.secondary', maxWidth: 200 }}>
                   {r.notes ?? r.absence_detail ?? '—'}
                 </TableCell>
-                <TableCell align="right">
-                  <Button
-                    size="small"
-                    variant="pillOutlined"
-                    sx={{ px: 1.25, py: 0.3, whiteSpace: 'nowrap' }}
-                    onClick={() =>
-                      setEdit({
-                        row: r,
-                        attended: r.attended ?? true,
-                        hours: r.hours_contributed ? String(Number(r.hours_contributed)) : '',
-                        notes: r.notes ?? '',
-                        absenceReason: r.absence_reason ?? '',
-                      })
+                <TableCell>
+                  <Tooltip
+                    title={
+                      r.record_id
+                        ? 'Correct what was logged — attributed to you in the audit trail'
+                        : 'Log attendance for a volunteer who never submitted the form'
                     }
                   >
-                    {r.record_id ? '✎ Correct' : '+ Log'}
-                  </Button>
+                    <Button
+                      size="small"
+                      variant="pillOutlined"
+                      sx={{ px: 1.25, py: 0.3, whiteSpace: 'nowrap' }}
+                      onClick={() =>
+                        setEdit({
+                          row: r,
+                          attended: r.attended ?? true,
+                          hours: r.hours_contributed ? String(Number(r.hours_contributed)) : '',
+                          arrivalTime: r.arrival_time ? r.arrival_time.slice(0, 5) : '',
+                          departureTime: r.departure_time ? r.departure_time.slice(0, 5) : '',
+                          notes: r.notes ?? '',
+                          absenceReason: r.absence_reason ?? '',
+                          absenceDetail: r.absence_detail ?? '',
+                        })
+                      }
+                    >
+                      {r.record_id ? '✏️ Correct' : '+ Log'}
+                    </Button>
+                  </Tooltip>
                 </TableCell>
                   </>
                 )}
@@ -502,7 +857,7 @@ export function SessionRecord() {
             ))}
             {data.roster.length === 0 && (
               <TableRow>
-                <TableCell colSpan={7} sx={{ textAlign: 'center', py: 4, color: 'text.secondary' }}>
+                <TableCell colSpan={7} sx={{ textAlign: 'left', py: 4, color: 'text.secondary' }}>
                   Nobody is enrolled in this session yet.
                 </TableCell>
               </TableRow>
@@ -524,7 +879,7 @@ export function SessionRecord() {
             <Table size="small">
               <TableHead>
                 <TableRow>
-                  <TableCell align="center">#</TableCell>
+                  <TableCell>#</TableCell>
                   <TableCell>Volunteer</TableCell>
                   <TableCell>Email</TableCell>
                 </TableRow>
@@ -532,7 +887,7 @@ export function SessionRecord() {
               <TableBody>
                 {waitlist.map((w) => (
                   <TableRow key={w.volunteer_id}>
-                    <TableCell align="center" sx={{ fontWeight: 700 }}>{w.position}</TableCell>
+                    <TableCell sx={{ fontWeight: 700 }}>{w.position}</TableCell>
                     <TableCell sx={{ fontWeight: 600, fontSize: '0.88rem' }}>
                       {w.first_name} {w.last_name}
                     </TableCell>
@@ -601,27 +956,39 @@ export function SessionRecord() {
             For someone who attended without enrolling. Only active, approved volunteers can be
             recorded; the entry is marked as an admin action in the audit trail.
           </Alert>
-          <TextField
-            select
-            label="Volunteer"
+          <VolunteerPicker
             value={walkInVolunteer}
-            onChange={(e) => setWalkInVolunteer(e.target.value)}
-            helperText={walkInCandidates.length === 0 ? 'Every active volunteer is already on this roster.' : undefined}
-          >
-            {walkInCandidates.map((v) => (
-              <MenuItem key={v.id} value={v.id}>
-                {v.firstName} {v.lastName} — {v.email}
-              </MenuItem>
-            ))}
-          </TextField>
-          <TextField
-            label="Hours contributed"
-            type="number"
-            required
-            inputProps={{ min: 0.25, step: 0.25 }}
-            value={walkInHours}
-            onChange={(e) => setWalkInHours(e.target.value)}
+            onChange={setWalkInVolunteer}
+            excludeIds={rosterIds}
+            autoFocus
           />
+          {/* Same details as the emailed attendance form: arrival and
+              departure times, with the hours derived from them. */}
+          <Box sx={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 2 }}>
+            <TextField
+              label="Arrival time"
+              type="time"
+              required
+              InputLabelProps={{ shrink: true }}
+              value={walkInArrival}
+              onChange={(e) => setWalkInArrival(e.target.value)}
+            />
+            <TextField
+              label="Departure time"
+              type="time"
+              required
+              InputLabelProps={{ shrink: true }}
+              value={walkInDeparture}
+              onChange={(e) => setWalkInDeparture(e.target.value)}
+            />
+          </Box>
+          <Typography sx={{ fontSize: '0.82rem', color: 'text.secondary' }}>
+            {walkInArrival && walkInDeparture
+              ? hoursBetween(walkInArrival, walkInDeparture) === null
+                ? 'Departure must be after arrival.'
+                : `Hours contributed: ${hoursBetween(walkInArrival, walkInDeparture)}h`
+              : 'The hours are derived from the two times, like the emailed form.'}
+          </Typography>
         </DialogContent>
         <DialogActions sx={{ px: 3, pb: 2 }}>
           <Button variant="pillOutlined" onClick={() => setWalkInOpen(false)}>
@@ -629,10 +996,135 @@ export function SessionRecord() {
           </Button>
           <Button
             variant="pill"
-            disabled={!walkInVolunteer || walkInHours === '' || recordWalkIn.isPending}
+            disabled={
+              !walkInVolunteer ||
+              hoursBetween(walkInArrival, walkInDeparture) === null ||
+              recordWalkIn.isPending
+            }
             onClick={() => recordWalkIn.mutate()}
           >
             {recordWalkIn.isPending ? 'Recording…' : 'Record attendance'}
+          </Button>
+        </DialogActions>
+      </Dialog>
+
+      {/* ── Staff coordinator-report dialog (Round 46): the same fields as the
+             emailed link, submit or override from here. ───────────────────── */}
+      <Dialog
+        open={reportOpen}
+        onClose={() => setReportOpen(false)}
+        PaperProps={{ sx: { borderRadius: 4, width: 520, maxWidth: '100%' } }}
+      >
+        <DialogTitle sx={{ fontFamily: '"Source Serif 4", Georgia, serif' }}>
+          Field Coordinator Report — {event.name}
+        </DialogTitle>
+        <DialogContent sx={{ display: 'grid', gap: 2, pt: '8px !important' }}>
+          {report && (
+            <Alert severity="info" sx={{ borderRadius: 2 }}>
+              A report already exists for this session — submitting again replaces it. The
+              override is recorded in the audit trail.
+            </Alert>
+          )}
+          <TextField
+            select
+            label="Session status"
+            value={reportForm.status}
+            onChange={(e) => setReportForm((f) => ({ ...f, status: e.target.value }))}
+          >
+            <MenuItem value="completed">✓ Completed</MenuItem>
+            <MenuItem value="partial">◫ Partially completed</MenuItem>
+            <MenuItem value="postponed">🕐 Postponed</MenuItem>
+            <MenuItem value="cancelled">✕ Cancelled</MenuItem>
+          </TextField>
+          <Box sx={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 2 }}>
+            <TextField
+              label="Actual start"
+              type="time"
+              InputLabelProps={{ shrink: true }}
+              value={reportForm.actualStartTime}
+              onChange={(e) => setReportForm((f) => ({ ...f, actualStartTime: e.target.value }))}
+            />
+            <TextField
+              label="Actual end"
+              type="time"
+              InputLabelProps={{ shrink: true }}
+              value={reportForm.actualEndTime}
+              onChange={(e) => setReportForm((f) => ({ ...f, actualEndTime: e.target.value }))}
+            />
+          </Box>
+          <Box sx={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 2 }}>
+            <TextField
+              label="Volunteers present"
+              type="number"
+              required
+              inputProps={{ min: 0 }}
+              value={reportForm.volunteersPresent}
+              onChange={(e) => setReportForm((f) => ({ ...f, volunteersPresent: e.target.value }))}
+              helperText={`${summary.enrolled} were enrolled`}
+            />
+            <TextField
+              label="Beneficiaries reached"
+              type="number"
+              required
+              inputProps={{ min: 0 }}
+              value={reportForm.beneficiariesReached}
+              onChange={(e) => setReportForm((f) => ({ ...f, beneficiariesReached: e.target.value }))}
+            />
+          </Box>
+          <TextField
+            label="Highlights / what went well"
+            multiline
+            minRows={2}
+            value={reportForm.highlights}
+            onChange={(e) => setReportForm((f) => ({ ...f, highlights: e.target.value }))}
+          />
+          <TextField
+            label="Challenges faced (optional)"
+            multiline
+            minRows={2}
+            value={reportForm.challenges}
+            onChange={(e) => setReportForm((f) => ({ ...f, challenges: e.target.value }))}
+          />
+          <TextField
+            label="Additional notes (optional)"
+            multiline
+            minRows={2}
+            value={reportForm.notes}
+            onChange={(e) => setReportForm((f) => ({ ...f, notes: e.target.value }))}
+          />
+          <Box>
+            <Typography sx={{ fontSize: '0.85rem', fontWeight: 600 }}>Evidence photos</Typography>
+            <Typography sx={{ fontSize: '0.78rem', color: 'text.secondary', mb: 0.75 }}>
+              Optional — up to 2 images. Location data is stripped automatically.
+            </Typography>
+            <Button variant="pillOutlined" size="small" component="label">
+              {reportImages.length
+                ? reportImages.map((f) => f.name).join(', ')
+                : '📷 Choose images'}
+              <input
+                type="file"
+                hidden
+                multiple
+                accept="image/jpeg,image/png,image/webp"
+                onChange={(e) => setReportImages([...(e.target.files ?? [])].slice(0, 2))}
+              />
+            </Button>
+          </Box>
+        </DialogContent>
+        <DialogActions sx={{ px: 3, pb: 2 }}>
+          <Button variant="pillOutlined" onClick={() => setReportOpen(false)}>
+            Cancel
+          </Button>
+          <Button
+            variant="pill"
+            disabled={
+              submitReport.isPending ||
+              reportForm.volunteersPresent === '' ||
+              reportForm.beneficiariesReached === ''
+            }
+            onClick={() => submitReport.mutate()}
+          >
+            {submitReport.isPending ? 'Submitting…' : report ? 'Override report' : 'Submit report'}
           </Button>
         </DialogActions>
       </Dialog>
@@ -664,30 +1156,70 @@ export function SessionRecord() {
               <MenuItem value="no">✕ Absent</MenuItem>
             </TextField>
             {edit.attended ? (
-              <TextField
-                label="Hours contributed"
-                type="number"
-                required
-                inputProps={{ min: 0, step: 0.25 }}
-                value={edit.hours}
-                onChange={(e) => setEdit({ ...edit, hours: e.target.value })}
-                error={edit.hours === ''}
-                helperText={edit.hours === '' ? 'Hours are required when marking present.' : undefined}
-              />
+              <>
+                {/* Same details as the emailed form: arrival and departure
+                    define the hours; the hours field is the fallback for a
+                    record where only a total is known. */}
+                <Box sx={{ display: 'grid', gridTemplateColumns: '1fr 1fr', gap: 2 }}>
+                  <TextField
+                    label="Arrival time"
+                    type="time"
+                    InputLabelProps={{ shrink: true }}
+                    value={edit.arrivalTime}
+                    onChange={(e) => setEdit({ ...edit, arrivalTime: e.target.value })}
+                  />
+                  <TextField
+                    label="Departure time"
+                    type="time"
+                    InputLabelProps={{ shrink: true }}
+                    value={edit.departureTime}
+                    onChange={(e) => setEdit({ ...edit, departureTime: e.target.value })}
+                  />
+                </Box>
+                <TextField
+                  label="Hours contributed"
+                  type="number"
+                  inputProps={{ min: 0, step: 0.25 }}
+                  value={
+                    edit.arrivalTime && edit.departureTime
+                      ? String(hoursBetween(edit.arrivalTime, edit.departureTime) ?? '')
+                      : edit.hours
+                  }
+                  disabled={Boolean(edit.arrivalTime && edit.departureTime)}
+                  onChange={(e) => setEdit({ ...edit, hours: e.target.value })}
+                  helperText={
+                    edit.arrivalTime && edit.departureTime
+                      ? hoursBetween(edit.arrivalTime, edit.departureTime) === null
+                        ? 'Departure must be after arrival.'
+                        : 'Derived from the arrival and departure times.'
+                      : 'Enter the times above, or the total hours directly.'
+                  }
+                />
+              </>
             ) : (
-              <TextField
-                select
-                label="Reason for absence"
-                value={edit.absenceReason}
-                onChange={(e) => setEdit({ ...edit, absenceReason: e.target.value })}
-              >
-                <MenuItem value="">Not stated</MenuItem>
-                {ABSENCE_REASONS.map((reason) => (
-                  <MenuItem key={reason} value={reason}>
-                    {reason}
-                  </MenuItem>
-                ))}
-              </TextField>
+              <>
+                <TextField
+                  select
+                  label="Reason for absence"
+                  value={edit.absenceReason}
+                  onChange={(e) => setEdit({ ...edit, absenceReason: e.target.value })}
+                >
+                  <MenuItem value="">Not stated</MenuItem>
+                  {ABSENCE_REASONS.map((reason) => (
+                    <MenuItem key={reason} value={reason}>
+                      {reason}
+                    </MenuItem>
+                  ))}
+                </TextField>
+                <TextField
+                  label="Absence detail (optional)"
+                  multiline
+                  minRows={2}
+                  placeholder="Anything the volunteer said about why they could not come."
+                  value={edit.absenceDetail}
+                  onChange={(e) => setEdit({ ...edit, absenceDetail: e.target.value })}
+                />
+              </>
             )}
             <TextField
               label="Note"
@@ -705,7 +1237,13 @@ export function SessionRecord() {
           </Button>
           <Button
             variant="pill"
-            disabled={save.isPending || (edit?.attended === true && edit.hours === '')}
+            disabled={
+              save.isPending ||
+              (edit?.attended === true &&
+                (edit.arrivalTime && edit.departureTime
+                  ? hoursBetween(edit.arrivalTime, edit.departureTime) === null
+                  : edit.hours === ''))
+            }
             onClick={() => edit && save.mutate(edit)}
           >
             {save.isPending ? 'Saving…' : 'Save attendance'}

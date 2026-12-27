@@ -1,6 +1,7 @@
 import {
   Body,
   Controller,
+  Delete,
   Get,
   Param,
     Patch,
@@ -22,12 +23,15 @@ import {
   CreateEventDto,
   CreateEventSeriesDto,
   CreateProgramDto,
+  DeleteCatalogDto,
   DiscontinueDto,
+  PreSessionEmailDto,
   SetTrainingsDto,
   UpdateActivityDto,
   UpdateEventDto,
   UpdateProgramDto,
 } from './programs.dto';
+import { PreSessionSweeper } from './pre-session.sweeper';
 import { ProgramsService } from './programs.service';
 
 @ApiTags('programs')
@@ -36,6 +40,7 @@ export class ProgramsController {
   constructor(
     private readonly programs: ProgramsService,
     private readonly eventsAdmin: EventsAdminService,
+    private readonly preSession: PreSessionSweeper,
   ) {}
 
   // ── Programs ─────────────────────────────────────────────────────────────
@@ -88,6 +93,22 @@ export class ProgramsController {
     return this.programs.reactivate(user, id);
   }
 
+  @Delete('programs/:id')
+  @Roles('admin')
+  @ApiOperation({
+    summary: 'Terminal delete — status becomes "deleted" permanently; reason mandatory',
+    description:
+      'History beneath the program (sessions, hours, certificates) is kept, but there is no ' +
+      'reactivation path and every further mutation refuses. Enrollment is blocked by BR-17.',
+  })
+  deleteProgram(
+    @CurrentUser() user: AuthPrincipal,
+    @Param('id', UuidPipe) id: string,
+    @Body() dto: DeleteCatalogDto,
+  ) {
+    return this.programs.deleteProgram(user, id, dto);
+  }
+
   @Put('programs/:id/trainings')
   @Roles('admin')
   setProgramTrainings(@Param('id', UuidPipe) id: string, @Body() dto: SetTrainingsDto) {
@@ -95,7 +116,7 @@ export class ProgramsController {
   }
 
   @Get('programs/:id/participation')
-  @Roles('admin')
+  @Roles('admin', 'field_coordinator')
   @ApiOperation({ summary: 'Per-volunteer hours and occurrences — the certificate source' })
   participation(@Param('id', UuidPipe) id: string) {
     return this.programs.participation(id);
@@ -124,7 +145,7 @@ export class ProgramsController {
   }
 
   @Get('programs/:id/announcements')
-  @Roles('admin')
+  @Roles('admin', 'field_coordinator')
   announcementHistory(@Param('id', UuidPipe) id: string) {
     return this.eventsAdmin.announcementHistory(id);
   }
@@ -168,6 +189,17 @@ export class ProgramsController {
     return this.programs.reactivateActivity(user, id);
   }
 
+  @Delete('activities/:id')
+  @Roles('admin')
+  @ApiOperation({ summary: 'Terminal delete — status becomes "deleted" permanently; reason mandatory' })
+  deleteActivity(
+    @CurrentUser() user: AuthPrincipal,
+    @Param('id', UuidPipe) id: string,
+    @Body() dto: DeleteCatalogDto,
+  ) {
+    return this.programs.deleteActivity(user, id, dto);
+  }
+
   @Put('activities/:id/trainings')
   @Roles('admin')
   setActivityTrainings(@Param('id', UuidPipe) id: string, @Body() dto: SetTrainingsDto) {
@@ -199,7 +231,7 @@ export class ProgramsController {
   }
 
   @Get('events/:id/admin')
-  @Roles('admin')
+  @Roles('admin', 'field_coordinator')
   adminEventDetail(@Param('id', UuidPipe) id: string) {
     return this.eventsAdmin.adminDetail(id);
   }
@@ -211,7 +243,7 @@ export class ProgramsController {
   }
 
   @Post('events/:id/complete')
-  @Roles('admin')
+  @Roles('admin', 'field_coordinator')
   @ApiOperation({ summary: 'Mark a past upcoming session as completed — what dashboards count as conducted' })
   completeEvent(@Param('id', UuidPipe) id: string) {
     return this.eventsAdmin.complete(id);
@@ -235,8 +267,19 @@ export class ProgramsController {
   }
 
   @Get('events/:id/enrollments')
-  @Roles('admin')
+  @Roles('admin', 'field_coordinator')
   eventEnrollments(@Param('id', UuidPipe) id: string) {
     return this.eventsAdmin.enrollmentsOf(id);
   }
+
+  @Post('events/:id/pre-session-email')
+  @Roles('admin', 'field_coordinator')
+  @ApiOperation({ summary: 'Send (or re-send) the T-7 details / T-1 reminder email to every enrolled volunteer now' })
+  preSessionEmail(
+    @Param('id', UuidPipe) id: string,
+    @Body() dto: PreSessionEmailDto,
+  ) {
+    return this.preSession.sendNow(id, dto.type);
+  }
+
 }

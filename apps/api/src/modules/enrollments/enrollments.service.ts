@@ -4,6 +4,7 @@ import { DataSource, EntityManager, Repository } from 'typeorm';
 import { BusinessErrors, BusinessException } from '../../common';
 import type { AuthPrincipal } from '../../common/decorators/auth.decorators';
 import { EventEnrollment, Volunteer, WaitlistEntry } from '../../database/entities';
+import { AuditService } from '../audit/audit.service';
 import { NotificationsService } from '../notifications';
 
 interface EnrollOptions {
@@ -32,6 +33,7 @@ export class EnrollmentsService {
     @InjectRepository(Volunteer) private readonly volunteers: Repository<Volunteer>,
     private readonly dataSource: DataSource,
     private readonly notifications: NotificationsService,
+    private readonly audit: AuditService,
   ) {}
 
   /**
@@ -67,12 +69,70 @@ export class EnrollmentsService {
   async enroll(principal: AuthPrincipal, eventId: string, opts: EnrollOptions) {
     const volunteer = await this.volunteerOf(principal);
     this.assertApproved(volunteer);
+    return this.enrollAs(volunteer, principal.email, eventId, opts, true);
+  }
 
+  /**
+   * Staff (admin or field coordinator) enroll a volunteer on their behalf.
+   * Same transaction as self-enrolment, with staff judgement standing in for
+   * the volunteer's clicks: a full session waitlists them (reported back), a
+   * scheduling conflict is auto-acknowledged (and recorded on the row), and
+   * the BR-05 training gate is not enforced — the confirmation email still
+   * names anything outstanding. The volunteer must be approved and active;
+   * their own login shows the enrollment immediately, and everyone else's
+   * capacity counts move because those are views, never stored.
+   */
+  async adminEnroll(principal: AuthPrincipal, eventId: string, volunteerId: string) {
+    const volunteer = await this.volunteers.findOne({
+      where: { id: volunteerId },
+      relations: { user: true },
+    });
+    if (!volunteer) throw new NotFoundException('Volunteer not found');
+    if (!volunteer.user?.isActive) {
+      throw new BusinessException(
+        'NOT_ELIGIBLE',
+        'This account is deactivated — reactivate it before enrolling them.',
+        400,
+      );
+    }
+    if (volunteer.registrationStatus !== 'approved') {
+      throw new BusinessException(
+        'REGISTRATION_PENDING',
+        'This registration has not been approved yet — approve it before enrolling them.',
+        400,
+      );
+    }
+
+    const result = await this.enrollAs(
+      volunteer,
+      volunteer.user.email,
+      eventId,
+      { acceptWaitlist: true, acknowledgeConflict: true },
+      false,
+    );
+    await this.audit.record(principal, {
+      action: 'enrollment.staff_enrolled',
+      entity: 'event_enrollments',
+      entityId: eventId,
+      after: { volunteerId, volunteerName: volunteer.fullName, state: result.state },
+    });
+    return result;
+  }
+
+  private enrollAs(
+    volunteer: Volunteer,
+    confirmationEmail: string,
+    eventId: string,
+    opts: EnrollOptions,
+    enforcePrereqs: boolean,
+  ) {
     return this.dataSource.transaction(async (mgr) => {
       // Lock the occurrence row: two concurrent enrollments must serialise on
       // the capacity check, or the last seat gets sold twice.
       const [event] = await mgr.query(
-        `SELECT e.*, COALESCE(e.name, a.name) AS display_name, a.program_id, p.name AS program_name
+        `SELECT e.*, COALESCE(e.name, a.name) AS display_name, a.program_id, p.name AS program_name,
+                a.status AS activity_status, p.status AS program_status,
+                (e.date < CURRENT_DATE) AS date_passed
          FROM events e
          JOIN activities a ON a.id = e.activity_id
          JOIN programs p ON p.id = a.program_id
@@ -83,12 +143,25 @@ export class EnrollmentsService {
       if (!event) throw new NotFoundException('Session not found');
 
       // 1 — BR-17 cascade in one call: event status, activity status,
-      //     programme status, past date.
+      //     program status, past date. The verdict is the function's; the
+      //     message names which leg failed instead of a generic "not open".
       const [{ fn_is_event_enrollable: enrollable }] = await mgr.query(
         'SELECT fn_is_event_enrollable($1)',
         [eventId],
       );
-      if (!enrollable) throw BusinessErrors.eventNotEnrollable();
+      if (!enrollable) {
+        throw BusinessErrors.eventNotEnrollable(
+          event.status !== 'upcoming'
+            ? `This session is ${event.status}, so enrollment is closed.`
+            : event.date_passed
+              ? 'This session’s date has already passed, so enrollment is closed.'
+              : event.activity_status !== 'active'
+                ? `Enrollment is paused because the activity is ${event.activity_status}.`
+                : event.program_status !== 'active'
+                  ? `Enrollment is paused because the program is ${event.program_status}.`
+                  : undefined,
+        );
+      }
 
       // 2 — no double state
       const existing = await mgr.findOne(EventEnrollment, {
@@ -105,12 +178,12 @@ export class EnrollmentsService {
         );
       }
 
-      // 3 — BR-05: the union of programme-level and activity-level trainings,
+      // 3 — BR-05: the union of program-level and activity-level trainings,
       //     gated behind the feature flag Phase 4 flips on.
       const [{ value: enforce }] = await mgr.query(
         `SELECT value FROM app_settings WHERE key = 'features.enforceTrainingPrerequisites'`,
       );
-      if (enforce === true || enforce === 'true') {
+      if (enforcePrereqs && (enforce === true || enforce === 'true')) {
         const [{ fn_event_prereqs_met: met }] = await mgr.query(
           'SELECT fn_event_prereqs_met($1, $2)',
           [volunteer.id, eventId],
@@ -165,19 +238,39 @@ export class EnrollmentsService {
         });
       }
 
-      // 6 — the seat
-      const enrollment = await mgr.save(
-        mgr.create(EventEnrollment, {
-          volunteerId: volunteer.id,
-          eventId,
-          status: 'enrolled',
-          skills: opts.skills ?? volunteer.skills ?? null,
-          conflictAcknowledged: conflicts.length > 0,
-        }),
-      );
+      // 6 — the seat. The unique key spans ALL statuses, so a volunteer who
+      // withdrew still owns a 'cancelled' row for this session — re-enrolling
+      // REVIVES that row rather than inserting a duplicate (which used to hit
+      // the constraint and surface as a baffling generic 409).
+      const withdrawn = await mgr.findOne(EventEnrollment, {
+        where: { volunteerId: volunteer.id, eventId, status: 'cancelled' },
+      });
+      let enrollment: EventEnrollment;
+      if (withdrawn) {
+        withdrawn.status = 'enrolled';
+        withdrawn.cancelledAt = null;
+        withdrawn.promotedFromWaitlist = false;
+        withdrawn.skills = opts.skills ?? volunteer.skills ?? null;
+        withdrawn.conflictAcknowledged = conflicts.length > 0;
+        enrollment = await mgr.save(withdrawn);
+        // enrolled_at is a create-date column TypeORM won't touch on update —
+        // set the re-enrollment moment explicitly or the roster shows the
+        // original date from before the withdrawal.
+        await mgr.query('UPDATE event_enrollments SET enrolled_at = now() WHERE id = $1', [withdrawn.id]);
+      } else {
+        enrollment = await mgr.save(
+          mgr.create(EventEnrollment, {
+            volunteerId: volunteer.id,
+            eventId,
+            status: 'enrolled',
+            skills: opts.skills ?? volunteer.skills ?? null,
+            conflictAcknowledged: conflicts.length > 0,
+          }),
+        );
+      }
 
       // 7 — confirmation, written to the outbox in this same transaction
-      await this.queueConfirmation(mgr, volunteer, event, principal.email);
+      await this.queueConfirmation(mgr, volunteer, event, confirmationEmail);
 
       return {
         state: 'enrolled' as const,
@@ -241,12 +334,66 @@ export class EnrollmentsService {
 
   async withdraw(principal: AuthPrincipal, eventId: string) {
     const volunteer = await this.volunteerOf(principal);
+    return this.withdrawAs(volunteer, eventId, 'You are not enrolled in this session.');
+  }
 
+  /**
+   * Staff (admin or field coordinator) remove a volunteer from a roster.
+   * Same transaction as self-withdrawal — the DB trigger promotes the
+   * waitlist head either way, so everyone else's capacity moves at once.
+   * Unlike a self-withdrawal, the volunteer did not click this themselves,
+   * so they are TOLD: an enrollment_removed email goes to them. Audited.
+   */
+  async adminUnenroll(principal: AuthPrincipal, eventId: string, volunteerId: string) {
+    const volunteer = await this.volunteers.findOne({
+      where: { id: volunteerId },
+      relations: { user: true },
+    });
+    if (!volunteer) throw new NotFoundException('Volunteer not found');
+
+    const result = await this.withdrawAs(
+      volunteer,
+      eventId,
+      'This volunteer is not enrolled in this session.',
+    );
+
+    const [event] = await this.dataSource.query(
+      `SELECT COALESCE(e.name, a.name) AS display_name, e.date, a.program_id, p.name AS program_name
+       FROM events e JOIN activities a ON a.id = e.activity_id JOIN programs p ON p.id = a.program_id
+       WHERE e.id = $1`,
+      [eventId],
+    );
+    if (event && volunteer.user?.email) {
+      await this.notifications.queueEmail({
+        templateKey: 'enrollment_removed',
+        to: volunteer.user.email,
+        recipientType: 'volunteer',
+        volunteerId: volunteer.id,
+        eventId,
+        programId: event.program_id,
+        context: {
+          firstName: volunteer.firstName,
+          eventName: event.display_name,
+          eventDate: fmtDate(event.date),
+          programName: event.program_name,
+        },
+      });
+    }
+    await this.audit.record(principal, {
+      action: 'enrollment.staff_removed',
+      entity: 'event_enrollments',
+      entityId: eventId,
+      after: { volunteerId, volunteerName: volunteer.fullName, promoted: result.promoted },
+    });
+    return result;
+  }
+
+  private async withdrawAs(volunteer: Volunteer, eventId: string, notFoundMessage: string) {
     const promotedIds: string[] = await this.dataSource.transaction(async (mgr) => {
       const enrollment = await mgr.findOne(EventEnrollment, {
         where: { volunteerId: volunteer.id, eventId, status: 'enrolled' },
       });
-      if (!enrollment) throw new NotFoundException('You are not enrolled in this session.');
+      if (!enrollment) throw new NotFoundException(notFoundMessage);
 
       // Snapshot the head of the queue: the DB trigger promotes on this update,
       // and the service's job afterwards is only to email whoever moved up.
@@ -360,7 +507,9 @@ export class EnrollmentsService {
     const enrollments = await this.dataSource.query(
       `SELECT en.id, en.event_id, en.status, en.enrolled_at, en.promoted_from_waitlist,
               COALESCE(e.name, a.name) AS event_name, e.code, e.date, e.start_time,
-              e.duration_hours, e.location, e.status AS event_status,
+              e.duration_hours, e.location, e.status AS event_status, e.cancel_reason,
+              (e.status = 'cancelled' AND e.cancel_reason ~* '^(activity|program) deleted')
+                AS event_deleted,
               p.name AS program_name
        FROM event_enrollments en
        JOIN events e ON e.id = en.event_id

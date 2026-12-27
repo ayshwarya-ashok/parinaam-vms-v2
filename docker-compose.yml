@@ -72,6 +72,8 @@ services:
       MP_SMTP_AUTH_ACCEPT_ANY: 1
       MP_SMTP_AUTH_ALLOW_INSECURE: 1
       MP_DATABASE: /data/mailpit.db
+      # Serve the UI under /mailpit/ so Caddy can mount it on the single origin.
+      MP_WEBROOT: /mailpit/
     ports:
       - "${MAILPIT_SMTP_PORT:-1025}:1025"
       - "${MAILPIT_UI_PORT:-8025}:8025"
@@ -135,6 +137,9 @@ services:
     container_name: pvms-adminer
     restart: unless-stopped
     ports:
+      # Adminer's PHP server listens on 8080 INSIDE the container — mapping to
+      # 8090 (a long-lived typo, exposed by the 2026-10-05 rebuild) left the
+      # host port answering nothing.
       - "${ADMINER_PORT:-8081}:8080"
     environment:
       ADMINER_DEFAULT_SERVER: db
@@ -171,12 +176,13 @@ services:
       JWT_REFRESH_SECRET: ${JWT_REFRESH_SECRET:-dev_refresh_secret_change_me}
       LINK_TOKEN_SECRET: ${LINK_TOKEN_SECRET:-dev_link_secret_change_me}
       UPLOAD_DIR: /app/uploads
-      PUBLIC_WEB_URL: ${PUBLIC_WEB_URL:-http://localhost:5174}
+      PUBLIC_WEB_URL: ${PUBLIC_WEB_URL:-http://localhost:8090}
       INTERNAL_API_URL: ${INTERNAL_API_URL:-http://api:3000/api/v1}
       PUBLIC_API_URL: ${PUBLIC_API_URL:-http://localhost:3001/api/v1}
       # Both loopback spellings: Docker Desktop's IPv6 forwarding is not always
       # available, so the browser may reach the app on either.
       CORS_ORIGINS: ${CORS_ORIGINS:-http://localhost:5174,http://127.0.0.1:5174}
+      DATA_TOOLS_ENABLED: ${DATA_TOOLS_ENABLED:-false}
     ports:
       - "${API_PORT:-3000}:3000"
     volumes:
@@ -207,6 +213,9 @@ services:
       N8N_WEBHOOK_URL: http://n8n:5678/webhook/vms-email
       N8N_CALLBACK_URL: http://api:3000/api/v1/webhooks/n8n/email-status
       VMS_WEBHOOK_SECRET: ${VMS_WEBHOOK_SECRET:-dev_n8n_shared_secret_change_me}
+      # The worker renders the sweep emails (pre-session, reminders, feedback),
+      # so it needs the same link base as the api or its links point nowhere.
+      PUBLIC_WEB_URL: ${PUBLIC_WEB_URL:-http://localhost:8090}
       UPLOAD_DIR: /app/uploads
     volumes:
       - ./apps/api:/app
@@ -238,6 +247,23 @@ services:
       - /app/node_modules
     depends_on:
       - api
+
+  # ---------------------------------------------------------------------------
+  # Caddy — the single front door (see caddy/Caddyfile). One origin for
+  # web + api + mailpit UI; the only port that ever needs sharing or exposing.
+  # ---------------------------------------------------------------------------
+  caddy:
+    profiles: ["app"]
+    image: caddy:2-alpine
+    container_name: pvms-caddy
+    restart: unless-stopped
+    ports:
+      - "${CADDY_PORT:-8090}:80"
+    volumes:
+      - ./caddy/Caddyfile:/etc/caddy/Caddyfile:ro
+    depends_on:
+      - api
+      - web
 
 volumes:
   pvms_db_data:
