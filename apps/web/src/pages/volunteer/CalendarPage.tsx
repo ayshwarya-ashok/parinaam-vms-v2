@@ -1,7 +1,7 @@
 import { Box, Button, Chip, Paper, TextField, Typography } from '@mui/material';
 import { alpha } from '@mui/material/styles';
 import { useMemo, useState } from 'react';
-import { useNavigate } from 'react-router-dom';
+import { useLocation, useNavigate } from 'react-router-dom';
 import { useCalendar, type SessionRow } from '@/api/volunteer';
 import { PageShell } from '@/components';
 import { tokens } from '@/theme';
@@ -11,7 +11,7 @@ const MONTHS = [
   'January', 'February', 'March', 'April', 'May', 'June',
   'July', 'August', 'September', 'October', 'November', 'December',
 ];
-const PILL_COLORS = [tokens.accent, tokens.info, tokens.success, '#5c6bc0', '#3a7a68', tokens.accentStrong];
+const PILL_COLORS = [tokens.accent, tokens.info, tokens.success, '#5c6bc0', '#078894', tokens.accentStrong];
 
 /**
  * A Date as the LOCAL yyyy-mm-dd. toISOString() renders UTC, which for anyone
@@ -22,7 +22,7 @@ function localIso(d: Date): string {
   return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 }
 
-/** Stable colour per programme, so a series reads as one band across the month. */
+/** Stable colour per program, so a series reads as one band across the month. */
 function programColor(programId: string): string {
   let hash = 0;
   for (const ch of programId) hash = (hash * 31 + ch.charCodeAt(0)) >>> 0;
@@ -35,6 +35,12 @@ export function CalendarPage() {
   const [year, setYear] = useState(today.getFullYear());
   const [month, setMonth] = useState(today.getMonth()); // 0-based
   const navigate = useNavigate();
+  // This page serves both shells (/app/calendar and /admin/calendar), so a
+  // session click must land on the viewer's own detail page — the volunteer
+  // session view, or the admin session record. A hardcoded /app target used
+  // to bounce admins off the role guard back to their dashboard.
+  const inAdminShell = useLocation().pathname.startsWith('/admin');
+  const sessionHref = (id: string) => (inAdminShell ? `/admin/sessions/${id}` : `/app/events/${id}`);
 
   const monthKey = `${year}-${String(month + 1).padStart(2, '0')}`;
   const { data } = useCalendar(monthKey);
@@ -154,7 +160,7 @@ export function CalendarPage() {
                       fontSize: '0.65rem',
                       fontWeight: 700,
                       color: '#fff',
-                      bgcolor: s.status === 'cancelled' ? 'rgba(19,35,37,0.25)' : programColor(s.program.id),
+                      bgcolor: s.status === 'cancelled' ? 'rgba(31,43,54,0.25)' : programColor(s.program.id),
                       borderRadius: 999,
                       px: 0.75,
                       py: 0.1,
@@ -191,7 +197,7 @@ export function CalendarPage() {
                 <Paper
                   key={s.id}
                   variant="outlined"
-                  onClick={() => navigate(`/app/events/${s.id}`)}
+                  onClick={() => navigate(sessionHref(s.id))}
                   sx={{ p: 1.5, borderRadius: 3, display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: 1, flexWrap: 'wrap', cursor: 'pointer', bgcolor: 'rgba(255,255,255,0.8)', opacity: s.status === 'cancelled' ? 0.55 : 1 }}
                 >
                   <Box>
@@ -201,7 +207,7 @@ export function CalendarPage() {
                       {s.startTime} · {s.durationHours}h · {s.location ?? 'TBC'}
                     </Typography>
                   </Box>
-                  <Typography sx={{ fontSize: '0.78rem', fontWeight: 700, color: s.myState === 'enrolled' ? '#1d6b4d' : s.capacity.spotsLeft === 0 ? tokens.accentStrong : '#1d6b4d' }}>
+                  <Typography sx={{ fontSize: '0.78rem', fontWeight: 700, color: s.myState === 'enrolled' ? '#1E7F4F' : s.capacity.spotsLeft === 0 ? tokens.accentStrong : '#1E7F4F' }}>
                     {s.myState === 'enrolled'
                       ? '✓ Enrolled'
                       : s.myState === 'waitlisted'

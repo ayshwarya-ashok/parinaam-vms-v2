@@ -1,5 +1,6 @@
 import {
   IsBoolean,
+  IsEmail,
   IsIn,
   IsInt,
   IsMilitaryTime,
@@ -69,6 +70,12 @@ class DispatchDto {
 class OverrideDto {
   @IsOptional() @IsBoolean() attended?: boolean;
   @IsOptional() @IsNumber() @Min(0) hoursContributed?: number;
+  // Same field set as the emailed volunteer form (Round 37): staff capturing
+  // attendance manually record arrival/departure (hours derived) and, for an
+  // absence, the optional detail alongside the reason.
+  @IsOptional() @IsMilitaryTime() arrivalTime?: string;
+  @IsOptional() @IsMilitaryTime() departureTime?: string;
+  @IsOptional() @IsString() @MaxLength(2000) absenceDetail?: string;
   @IsOptional() @IsString() @MaxLength(2000) notes?: string;
   @IsOptional()
   @IsIn(['Personal emergency', 'Medical / Health issue', 'Work / prior commitment', 'Transport issue', 'No longer available', 'Other'])
@@ -83,6 +90,11 @@ class AdminRecordDto extends OverrideDto {
   @IsBoolean() declare attended: boolean;
 }
 
+class SponsorPackDto {
+  @IsEmail() email!: string;
+  @IsOptional() @IsString() @MaxLength(255) organizationName?: string;
+}
+
 const IMAGE_LIMITS = { fileSize: 8 * 1024 * 1024, files: 2 };
 
 @ApiTags('attendance')
@@ -93,7 +105,7 @@ export class AttendanceController {
   // ── Admin: field execution ──────────────────────────────────────────────────
 
   @Get('attendance/dispatches')
-  @Roles('admin')
+  @Roles('admin', 'field_coordinator')
   @ApiOperation({ summary: 'Field execution table — per-occurrence dispatch and submission state' })
   dispatches(
     @Query('q') q?: string,
@@ -104,7 +116,7 @@ export class AttendanceController {
   }
 
   @Post('attendance/dispatches/:eventId/preview')
-  @Roles('admin')
+  @Roles('admin', 'field_coordinator')
   preview(
     @Param('eventId', UuidPipe) eventId: string,
     @Body() body: { target: 'volunteer' | 'coordinator' },
@@ -113,7 +125,7 @@ export class AttendanceController {
   }
 
   @Post('attendance/dispatches/:eventId/send')
-  @Roles('admin')
+  @Roles('admin', 'field_coordinator')
   @ApiOperation({ summary: 'Issue one signed link per recipient and queue the emails' })
   dispatch(
     @CurrentUser() user: AuthPrincipal,
@@ -124,7 +136,7 @@ export class AttendanceController {
   }
 
   @Get('events/:id/session-record')
-  @Roles('admin')
+  @Roles('admin', 'field_coordinator')
   @ApiOperation({
     summary: 'The whole session record: occurrence, roster with volunteer-logged attendance, coordinator report',
   })
@@ -133,7 +145,7 @@ export class AttendanceController {
   }
 
   @Post('events/:id/attendance')
-  @Roles('admin')
+  @Roles('admin', 'field_coordinator')
   @ApiOperation({ summary: 'Log attendance for a volunteer who never submitted (upsert)' })
   recordFor(
     @CurrentUser() user: AuthPrincipal,
@@ -144,19 +156,30 @@ export class AttendanceController {
   }
 
   @Get('events/:id/attendance')
-  @Roles('admin')
+  @Roles('admin', 'field_coordinator')
   records(@Param('id', UuidPipe) id: string) {
     return this.service.recordsOf(id);
   }
 
+  @Post('events/:id/sponsor-pack')
+  @Roles('admin', 'field_coordinator')
+  @ApiOperation({ summary: 'Email the sponsor thank-you pack: outcomes + 7-day photo links (completed sessions only)' })
+  sponsorPack(
+    @CurrentUser() user: AuthPrincipal,
+    @Param('id', UuidPipe) id: string,
+    @Body() dto: SponsorPackDto,
+  ) {
+    return this.service.sendSponsorPack(user, id, dto);
+  }
+
   @Get('events/:id/report')
-  @Roles('admin')
+  @Roles('admin', 'field_coordinator')
   report(@Param('id', UuidPipe) id: string) {
     return this.service.reportOf(id);
   }
 
   @Patch('attendance/:id')
-  @Roles('admin')
+  @Roles('admin', 'field_coordinator')
   @ApiOperation({ summary: 'Admin correction — source becomes admin, change audited' })
   override(
     @CurrentUser() user: AuthPrincipal,
@@ -210,5 +233,24 @@ export class AttendanceController {
     @UploadedFiles() images: UploadedImage[] = [],
   ) {
     return this.service.submitCoordinator(token, dto, images);
+  }
+
+  @Roles('admin', 'field_coordinator')
+  @Post('events/:id/report')
+  @UseInterceptors(FilesInterceptor('images', IMAGE_LIMITS.files, { limits: IMAGE_LIMITS }))
+  @ApiConsumes('multipart/form-data')
+  @ApiOperation({
+    summary: 'Staff submission/override of the Field Coordinator Report (Round 46)',
+    description:
+      'Same fields and replace-on-resubmit semantics as the emailed link; who filed or ' +
+      'overrode it is recorded in the audit trail.',
+  })
+  staffSubmitReport(
+    @CurrentUser() user: AuthPrincipal,
+    @Param('id', UuidPipe) id: string,
+    @Body() dto: CoordinatorSubmissionDto,
+    @UploadedFiles() images: UploadedImage[] = [],
+  ) {
+    return this.service.staffSubmitReport(user, id, dto, images);
   }
 }

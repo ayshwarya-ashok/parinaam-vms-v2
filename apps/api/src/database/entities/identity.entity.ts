@@ -11,7 +11,7 @@ import {
 } from 'typeorm';
 import type { Volunteer } from './people.entity';
 
-export type UserRole = 'admin' | 'volunteer';
+export type UserRole = 'admin' | 'volunteer' | 'field_coordinator';
 
 /** Authentication record. Coordinators are deliberately not users. */
 @Entity('users')
@@ -26,7 +26,7 @@ export class User {
   @Column({ name: 'password_hash', type: 'varchar', length: 255, select: false })
   passwordHash!: string;
 
-  @Column({ type: 'enum', enum: ['admin', 'volunteer'], enumName: 'user_role' })
+  @Column({ type: 'enum', enum: ['admin', 'volunteer', 'field_coordinator'], enumName: 'user_role' })
   role!: UserRole;
 
   @Column({ name: 'is_active', type: 'boolean', default: true })
@@ -43,6 +43,14 @@ export class User {
 
   @Column({ name: 'locked_until', type: 'timestamptz', nullable: true })
   lockedUntil!: Date | null;
+
+  /** When the credential was last set — expiry is computed from this (V020). */
+  @Column({ name: 'password_changed_at', type: 'timestamptz', default: () => 'now()' })
+  passwordChangedAt!: Date;
+
+  /** Set by an admin reset; the owner must choose their own password on next login. */
+  @Column({ name: 'must_change_password', type: 'boolean', default: false })
+  mustChangePassword!: boolean;
 
   @CreateDateColumn({ name: 'created_at', type: 'timestamptz' })
   createdAt!: Date;
@@ -100,7 +108,7 @@ export type AccessTokenPurpose =
 /**
  * Single-purpose signed links. This is how coordinators, who have no accounts,
  * submit event reports. Targets an Event — the dated occurrence — never an
- * activity or programme.
+ * activity or program.
  */
 @Entity('access_tokens')
 export class AccessToken {

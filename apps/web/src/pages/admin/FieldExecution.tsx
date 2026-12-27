@@ -11,15 +11,18 @@ import {
   TableCell,
   TableContainer,
   TableHead,
+  TablePagination,
   TableRow,
+  Tooltip,
   Typography,
 } from '@mui/material';
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { useSnackbar } from 'notistack';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { Link as RouterLink } from 'react-router-dom';
 import { api, asApiError } from '@/api/client';
-import { FilterBar, PageShell, SortableCell, StatusPill, useTableSort } from '@/components';
+import { FilterBar, PageShell, SortableCell, StatusPill, useColumnFilters, useTableSort } from '@/components';
+import { useDebouncedValue } from '@/app/use-debounced';
 import { tokens } from '@/theme';
 
 interface DispatchRow {
@@ -31,6 +34,7 @@ interface DispatchRow {
   location: string | null;
   status: 'upcoming' | 'completed';
   program: { id: string; name: string };
+  activity: { id: string; name: string };
   coordinator: { name: string; email: string };
   volunteerEmail: { sent: boolean; sentAt: string | null; count: number };
   coordinatorEmail: { sent: boolean; sentAt: string | null; count: number };
@@ -58,9 +62,14 @@ function SentBadge({ state }: { state: { sent: boolean; sentAt: string | null; c
   if (!state.sent) {
     return <Typography sx={{ fontSize: '0.8rem', color: tokens.accentStrong }}>● Not sent</Typography>;
   }
+  // Day + month only — the year is on the Date column, and the badge column
+  // must stay narrow enough for the table to fit a laptop screen.
+  const compact = state.sentAt
+    ? new Date(state.sentAt).toLocaleDateString('en-IN', { day: 'numeric', month: 'short' })
+    : '';
   return (
     <Typography sx={{ fontSize: '0.8rem', color: tokens.success, fontWeight: 600 }}>
-      ✓ Sent{state.sentAt ? ` ${fmtDate(state.sentAt)}` : ''}
+      ✓ Sent{compact ? ` ${compact}` : ''}
       {state.count > 1 ? ` (×${state.count})` : ''}
     </Typography>
   );
@@ -68,19 +77,21 @@ function SentBadge({ state }: { state: { sent: boolean; sentAt: string | null; c
 
 export function FieldExecution() {
   const [q, setQ] = useState('');
-  const [sendStatus, setSendStatus] = useState('all');
+  // Live search: debounced query + previous rows kept while loading.
+  const dq = useDebouncedValue(q);
   const [modal, setModal] = useState<{ row: DispatchRow; volunteer: Preview; coordinator: Preview } | null>(null);
   const queryClient = useQueryClient();
   const { enqueueSnackbar } = useSnackbar();
 
   const { data } = useQuery({
-    queryKey: ['dispatches', q, sendStatus],
+    queryKey: ['dispatches', dq],
     queryFn: async () =>
       (
         await api.get<{ data: DispatchRow[] }>('/attendance/dispatches', {
-          params: { q: q || undefined, sendStatus: sendStatus === 'all' ? undefined : sendStatus },
+          params: { q: dq || undefined },
         })
       ).data.data,
+    placeholderData: (prev) => prev,
   });
 
   const openModal = useMutation({
@@ -114,7 +125,19 @@ export function FieldExecution() {
     onError: (err) => enqueueSnackbar(asApiError(err)?.message ?? 'Send failed', { variant: 'error' }),
   });
 
-  const { sorted, sort, toggle } = useTableSort(data, {
+  // Per-column funnels (Round 39): the distinct lists come straight from the
+  // rows on screen, so they can never drift from the data.
+  const cf = useColumnFilters(data, {
+    program: (r) => r.program.name,
+    activity: (r) => r.activity.name,
+    volunteerEmail: (r) => (r.volunteerEmail.sent ? 'Sent' : 'Not sent'),
+    coordinatorEmail: (r) => (r.coordinatorEmail.sent ? 'Sent' : 'Not sent'),
+    report: (r) => (r.reportSubmitted ? 'Submitted' : 'Not submitted'),
+  });
+
+  const { sorted, sort, toggle } = useTableSort(cf.filtered, {
+    program: (r) => r.program.name,
+    activity: (r) => r.activity.name,
     session: (r) => r.name,
     date: (r) => `${String(r.date).slice(0, 10)} ${r.startTime}`,
     volunteerEmail: (r) => r.volunteerEmail.sent,
@@ -123,43 +146,53 @@ export function FieldExecution() {
     report: (r) => r.reportSubmitted,
   });
 
+  // Pagination (Round 43) — above the table per the house convention.
+  const PAGE_SIZE = 25;
+  const [page, setPage] = useState(0);
+  useEffect(() => setPage(0), [dq, cf.filtered.length]);
+  const paged = sorted.slice(page * PAGE_SIZE, (page + 1) * PAGE_SIZE);
+
   return (
     <PageShell
       title="Field Execution & Attendance"
       description="Send attendance links per session — one email lets volunteers self-report, the other lets the coordinator file the occurrence report. Open any session's record to see what was logged and correct it."
     >
+      {/* Column funnels carry the program/activity/email filters now — the
+          bar keeps only the free-text search. */}
       <FilterBar
-        search={{ value: q, onChange: setQ, placeholder: 'Search session or program…' }}
-        groups={[
-          {
-            label: 'Email status',
-            value: sendStatus,
-            onChange: setSendStatus,
-            options: [
-              { value: 'all', label: 'All' },
-              { value: 'pending', label: 'Not sent' },
-              { value: 'sent', label: 'Sent' },
-            ],
-          },
-        ]}
+        search={{ value: q, onChange: setQ, placeholder: 'Search session, activity or program…' }}
       />
 
+      <Box sx={{ display: 'flex', justifyContent: 'flex-end' }}>
+        <TablePagination
+          component="div"
+          count={sorted.length}
+          page={page}
+          onPageChange={(_, p) => setPage(p)}
+          rowsPerPage={PAGE_SIZE}
+          rowsPerPageOptions={[PAGE_SIZE]}
+        />
+      </Box>
       <TableContainer component={Paper} variant="outlined" sx={{ borderRadius: 3 }}>
         <Table size="small">
           <TableHead>
             <TableRow>
+              <SortableCell sortKey="program" sort={sort} onSort={toggle} filter={cf.filterFor('program')}>Program</SortableCell>
+              <SortableCell sortKey="activity" sort={sort} onSort={toggle} filter={cf.filterFor('activity')}>Activity</SortableCell>
               <SortableCell sortKey="session" sort={sort} onSort={toggle}>Session</SortableCell>
               <SortableCell sortKey="date" sort={sort} onSort={toggle}>Date & time</SortableCell>
-              <SortableCell sortKey="volunteerEmail" sort={sort} onSort={toggle}>Volunteer email</SortableCell>
-              <SortableCell sortKey="coordinatorEmail" sort={sort} onSort={toggle}>Coordinator email</SortableCell>
-              <SortableCell sortKey="attendance" sort={sort} onSort={toggle} align="center">Attendance</SortableCell>
-              <SortableCell sortKey="report" sort={sort} onSort={toggle} align="center">Report</SortableCell>
-              <TableCell align="right">Actions</TableCell>
+              <SortableCell sortKey="volunteerEmail" sort={sort} onSort={toggle} filter={cf.filterFor('volunteerEmail')}>Volunteer email</SortableCell>
+              <SortableCell sortKey="coordinatorEmail" sort={sort} onSort={toggle} filter={cf.filterFor('coordinatorEmail')}>Coordinator email</SortableCell>
+              <SortableCell sortKey="attendance" sort={sort} onSort={toggle}>Attendance</SortableCell>
+              <SortableCell sortKey="report" sort={sort} onSort={toggle} filter={cf.filterFor('report')}>Report</SortableCell>
+              <TableCell>Actions</TableCell>
             </TableRow>
           </TableHead>
           <TableBody>
-            {sorted.map((row) => (
+            {paged.map((row) => (
               <TableRow key={row.id} hover>
+                <TableCell sx={{ fontSize: '0.85rem' }}>{row.program.name}</TableCell>
+                <TableCell sx={{ fontSize: '0.85rem' }}>{row.activity.name}</TableCell>
                 <TableCell>
                   <Typography
                     component={RouterLink}
@@ -175,7 +208,7 @@ export function FieldExecution() {
                     {row.name}
                   </Typography>
                   <Typography sx={{ fontSize: '0.78rem', color: 'text.secondary' }}>
-                    {row.program.name} · {row.coordinator.name}
+                    {row.coordinator.name}
                   </Typography>
                 </TableCell>
                 <TableCell sx={{ whiteSpace: 'nowrap' }}>
@@ -190,41 +223,51 @@ export function FieldExecution() {
                 <TableCell>
                   <SentBadge state={row.coordinatorEmail} />
                 </TableCell>
-                <TableCell align="center">
+                <TableCell>
                   {row.attended}/{row.enrolled}
                   {row.submitted > row.attended ? ` (${row.submitted} responded)` : ''}
                 </TableCell>
-                <TableCell align="center">
+                <TableCell>
                   {row.reportSubmitted ? (
                     <Typography sx={{ color: tokens.success, fontWeight: 700, fontSize: '0.85rem' }}>✓</Typography>
                   ) : (
                     <Typography sx={{ color: 'text.secondary', fontSize: '0.85rem' }}>—</Typography>
                   )}
                 </TableCell>
-                <TableCell align="right" sx={{ whiteSpace: 'nowrap' }}>
-                  <Button
-                    size="small"
-                    variant="pillOutlined"
-                    sx={{ px: 1.5, py: 0.4, mr: 0.5 }}
-                    component={RouterLink}
-                    to={`/admin/sessions/${row.id}`}
+                <TableCell sx={{ whiteSpace: 'nowrap' }}>
+                  <Tooltip title="Open this session's record — roster, attendance, corrections">
+                    <Button
+                      size="small"
+                      variant="pillOutlined"
+                      sx={{ px: 1.25, py: 0.25, mr: 0.5, fontSize: '0.72rem' }}
+                      component={RouterLink}
+                      to={`/admin/sessions/${row.id}`}
+                    >
+                      Record ↗
+                    </Button>
+                  </Tooltip>
+                  <Tooltip
+                    title={
+                      row.volunteerEmail.sent && row.coordinatorEmail.sent
+                        ? 'Preview and resend the attendance links to volunteers and/or the coordinator'
+                        : 'Preview and send the attendance links — one email per volunteer, one report link for the coordinator'
+                    }
                   >
-                    Record ↗
-                  </Button>
-                  <Button
-                    size="small"
-                    variant={row.volunteerEmail.sent && row.coordinatorEmail.sent ? 'pillOutlined' : 'pill'}
-                    sx={{ px: 1.5, py: 0.4 }}
-                    onClick={() => openModal.mutate(row)}
-                  >
-                    {row.volunteerEmail.sent && row.coordinatorEmail.sent ? '↻ Resend' : '✉ Send emails'}
-                  </Button>
+                    <Button
+                      size="small"
+                      variant={row.volunteerEmail.sent && row.coordinatorEmail.sent ? 'pillOutlined' : 'pill'}
+                      sx={{ px: 1.25, py: 0.25, fontSize: '0.72rem' }}
+                      onClick={() => openModal.mutate(row)}
+                    >
+                      {row.volunteerEmail.sent && row.coordinatorEmail.sent ? '↻ Resend' : '✉ Send emails'}
+                    </Button>
+                  </Tooltip>
                 </TableCell>
               </TableRow>
             ))}
-            {data?.length === 0 && (
+            {cf.filtered.length === 0 && (
               <TableRow>
-                <TableCell colSpan={7} sx={{ textAlign: 'center', py: 4, color: 'text.secondary' }}>
+                <TableCell colSpan={9} sx={{ textAlign: 'left', py: 4, color: 'text.secondary' }}>
                   No sessions match your filters.
                 </TableCell>
               </TableRow>

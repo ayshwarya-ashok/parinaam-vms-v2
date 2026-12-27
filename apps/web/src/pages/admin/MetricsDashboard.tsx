@@ -29,10 +29,10 @@ ChartJS.register(
   Tooltip,
 );
 
-const PALETTE = ['#d96c3f', '#8db8a6', '#0f2b2d', '#e0a458', '#7d6b91', '#5e8ca7'];
+const PALETTE = ['#1E7AB2', '#0AAABA', '#1F2B36', '#e0a458', '#7d6b91', '#5e8ca7'];
 const FONT = { family: 'Inter, system-ui, sans-serif', size: 11 };
 ChartJS.defaults.font = FONT as never;
-ChartJS.defaults.color = '#5e6a62';
+ChartJS.defaults.color = '#5E6E7E';
 
 function monthLabel(ym: string): string {
   const [y, m] = ym.split('-').map(Number);
@@ -70,7 +70,7 @@ export function MetricsDashboard() {
   return (
     <PageShell
       title="Metrics Dashboard"
-      description="Every figure below is a live query. Change period, programme or city and the whole board re-computes consistently."
+      description="Every figure below is a live query. Change period, program or city and the whole board re-computes consistently."
     >
       <FilterBar
         groups={[
@@ -87,11 +87,11 @@ export function MetricsDashboard() {
             ],
           },
           {
-            label: 'Programme',
+            label: 'Program',
             value: programId || 'all',
             onChange: (v) => setProgramId(v === 'all' ? '' : v),
             options: [
-              { value: 'all', label: 'All programmes' },
+              { value: 'all', label: 'All programs' },
               ...(programs ?? []).map((p) => ({ value: p.id, label: p.name })),
             ],
           },
@@ -152,7 +152,7 @@ export function MetricsDashboard() {
         <StatTile label="Volunteers" value={data?.kpis.total_volunteers ?? '—'} sub={`${data?.kpis.active_volunteers ?? 0} active`} />
         <StatTile label="Hours contributed" value={data ? Number(data.kpis.total_hours) : '—'} />
         <StatTile label="Beneficiaries" value={data?.kpis.total_beneficiaries?.toLocaleString('en-IN') ?? '—'} />
-        <StatTile label="Sessions run" value={data?.kpis.events_conducted ?? '—'} sub={`${data?.kpis.events_upcoming ?? 0} upcoming`} />
+        <StatTile label="Sessions run" value={data?.kpis.events_conducted ?? '—'} sub={`${data?.kpis.events_upcoming ?? 0} upcoming${(data?.kpis.events_inprogress ?? 0) > 0 ? ` · ${data?.kpis.events_inprogress} in progress` : ''}`} />
         <StatTile label="Avg rating" value={data && Number(data.kpis.avg_rating) > 0 ? `${data.kpis.avg_rating} ★` : '—'} />
         <StatTile label="Certificates" value={data?.kpis.certificates_issued ?? '—'} sub={`${data?.kpis.compliant_volunteers ?? 0} compliant`} />
       </Box>
@@ -202,7 +202,7 @@ export function MetricsDashboard() {
               datasets: [{
                 data: (c?.volunteerGrowth ?? []).map((r) => r.count),
                 borderColor: PALETTE[0],
-                backgroundColor: 'rgba(217,108,63,0.15)',
+                backgroundColor: 'rgba(30,122,178,0.15)',
                 fill: true,
               }],
             }}
@@ -232,7 +232,7 @@ export function MetricsDashboard() {
         <ChartCard
           title="Attendance: enrolled vs attended"
           rows={c?.attendanceByProgram}
-          cols={['Programme', 'Enrolled', 'Attended']}
+          cols={['Program', 'Enrolled', 'Attended']}
           of={(r) => [r.label, r.enrolled, r.attended]}
           wide
         >
@@ -287,7 +287,7 @@ export function MetricsDashboard() {
               labels: (c?.trainingCompletion ?? []).map((r) => r.label.replace(' Compliance', '')),
               datasets: [
                 { label: 'Passed', data: (c?.trainingCompletion ?? []).map((r) => r.passed), backgroundColor: PALETTE[1] },
-                { label: 'Eligible', data: (c?.trainingCompletion ?? []).map((r) => r.eligible), backgroundColor: 'rgba(19,35,37,0.15)' },
+                { label: 'Eligible', data: (c?.trainingCompletion ?? []).map((r) => r.eligible), backgroundColor: 'rgba(31,43,54,0.15)' },
               ],
             }}
           />
@@ -316,21 +316,37 @@ function ChartCard<T>({
   return (
     <Paper
       variant="outlined"
-      sx={{ p: 2, borderRadius: 3, gridColumn: wide ? { sm: 'span 2' } : undefined }}
+      // minWidth: 0 is what keeps the horizontal scrollbar away: a grid item
+      // defaults to min-width:auto, so a rendered chart canvas can force its
+      // track wider than the viewport and never let it shrink back.
+      sx={{ p: 2, borderRadius: 3, minWidth: 0, gridColumn: wide ? { sm: 'span 2' } : undefined }}
     >
       <Typography sx={{ fontWeight: 700, fontSize: '0.9rem', mb: 1 }}>{title}</Typography>
-      <Box sx={{ height: 220 }}>{children}</Box>
+      {/* chart.js resizes against its nearest positioned ancestor — this box. */}
+      <Box sx={{ height: 220, position: 'relative', minWidth: 0, overflow: 'hidden' }}>{children}</Box>
+      {/*
+        Screen-reader table, visually hidden. The hiding lives on a WRAPPER
+        div, not the table: in sx, width: 1 means 100% (not 1px), and a
+        nowrap table sizes to its content regardless of width — clip hid the
+        pixels but the layout box still widened the page's scrollable area,
+        which is exactly the phantom horizontal scrollbar this page had.
+        A 1px overflow-hidden block wrapper contributes 1px, full stop.
+      */}
       <Box
-        component="table"
         sx={{
           position: 'absolute',
-          width: 1,
-          height: 1,
+          width: '1px',
+          height: '1px',
+          margin: '-1px',
+          padding: 0,
+          border: 0,
           overflow: 'hidden',
           clip: 'rect(0 0 0 0)',
+          clipPath: 'inset(50%)',
           whiteSpace: 'nowrap',
         }}
       >
+      <Box component="table">
         <caption>{title}</caption>
         <thead>
           <tr>{cols.map((col) => <th key={col} scope="col">{col}</th>)}</tr>
@@ -340,6 +356,7 @@ function ChartCard<T>({
             <tr key={i}>{of(row).map((cell, j) => <td key={j}>{cell}</td>)}</tr>
           ))}
         </tbody>
+      </Box>
       </Box>
     </Paper>
   );

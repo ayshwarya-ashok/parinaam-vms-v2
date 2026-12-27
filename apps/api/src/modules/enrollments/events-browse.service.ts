@@ -13,7 +13,8 @@ export interface BrowseQuery {
   to?: string;
   enrollState?: 'all' | 'open' | 'waitlist' | 'enrolled';
   sort?: 'date' | 'time' | 'venue' | 'slots';
-  scope?: 'open' | 'all';
+  /** 'any' includes cancelled — the detail view's scope, never a list's. */
+  scope?: 'open' | 'all' | 'completed' | 'any';
 }
 
 /**
@@ -39,7 +40,7 @@ export class EventsBrowseService {
 
     const rows = await this.dataSource.query(
       `SELECT e.id, e.code, COALESCE(e.name, a.name) AS name, e.date, e.start_time,
-              e.duration_hours, e.location, e.city, e.max_slots, e.status,
+              e.duration_hours, e.location, e.city, e.max_slots, e.status, e.cancel_reason,
               a.id AS activity_id, a.name AS activity_name, a.type, a.skill_required,
               a.status AS activity_status,
               p.id AS program_id, p.name AS program_name, p.status AS program_status,
@@ -49,6 +50,7 @@ export class EventsBrowseService {
                    ELSE fn_event_prereqs_met($1, e.id) END AS prereqs_met,
               en.id IS NOT NULL AS is_enrolled,
               w.position AS waitlist_position,
+              ar.my_attended, ar.my_hours,
               conf.conflicting_name, conf.conflicting_start
        FROM events e
        JOIN activities a ON a.id = e.activity_id
@@ -59,6 +61,12 @@ export class EventsBrowseService {
          ON en.event_id = e.id AND en.volunteer_id = $1 AND en.status = 'enrolled'
        LEFT JOIN waitlist_entries w
          ON w.event_id = e.id AND w.volunteer_id = $1
+       LEFT JOIN LATERAL (
+         SELECT bool_or(a.attended) AS my_attended,
+                SUM(a.hours_contributed) FILTER (WHERE a.attended) AS my_hours
+         FROM attendance_records a
+         WHERE a.event_id = e.id AND a.volunteer_id = $1
+       ) ar ON $1::uuid IS NOT NULL
        LEFT JOIN LATERAL (
          SELECT conflicting_name, conflicting_start
          FROM fn_volunteer_conflicts($1, e.id) LIMIT 1
@@ -71,8 +79,13 @@ export class EventsBrowseService {
          AND ($6::date IS NULL OR e.date >= $6)
          AND ($7::date IS NULL OR e.date <= $7)
          AND (CASE WHEN $8 = 'open' THEN e.status = 'upcoming' AND e.date >= CURRENT_DATE
+                   WHEN $8 = 'completed' THEN e.status = 'completed'
+                   -- 'any' exists for the detail view: a volunteer following a
+                   -- link to a deleted/cancelled session sees its state, not 404.
+                   WHEN $8 = 'any' THEN TRUE
                    ELSE e.status <> 'cancelled' END)
-       ORDER BY e.date, e.start_time
+       ORDER BY CASE WHEN $8 = 'completed' THEN e.date END DESC,
+                e.date, e.start_time
        LIMIT 200`,
       [
         volunteerId,
@@ -98,6 +111,11 @@ export class EventsBrowseService {
       type: r.type,
       skillRequired: r.skill_required,
       status: r.status,
+      cancelReason: r.cancel_reason ?? null,
+      // Deleted catalog entries cancel their sessions with a marked reason —
+      // the volunteer-facing views say "deleted", not just "cancelled".
+      isDeleted:
+        r.status === 'cancelled' && /^(activity|program) deleted/i.test(String(r.cancel_reason ?? '')),
       program: { id: r.program_id, name: r.program_name },
       activity: { id: r.activity_id, name: r.activity_name },
       coordinatorName: r.coordinator_name,
@@ -115,6 +133,13 @@ export class EventsBrowseService {
           ? ('waitlisted' as const)
           : ('none' as const),
       waitlistPosition: r.waitlist_position ? Number(r.waitlist_position) : null,
+      myAttendance:
+        r.my_attended === null || r.my_attended === undefined
+          ? null
+          : r.my_attended
+            ? ('present' as const)
+            : ('absent' as const),
+      myHours: r.my_hours === null || r.my_hours === undefined ? null : Number(r.my_hours),
       conflict: r.conflicting_name
         ? { name: r.conflicting_name, startTime: String(r.conflicting_start).slice(0, 5) }
         : null,
@@ -143,7 +168,7 @@ export class EventsBrowseService {
   }
 
   async detail(principal: AuthPrincipal, eventId: string) {
-    const { data } = await this.browse(principal, { scope: 'all' });
+    const { data } = await this.browse(principal, { scope: 'any' });
     const event = data.find((e: { id: string }) => e.id === eventId);
     if (!event) throw new NotFoundException('Session not found');
 

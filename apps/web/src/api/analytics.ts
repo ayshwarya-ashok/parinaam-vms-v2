@@ -8,6 +8,7 @@ export interface DashboardKpis {
   sessions_with_attendance: number;
   events_conducted: number;
   events_upcoming: number;
+  events_inprogress: number;
   total_beneficiaries: number;
   avg_rating: string;
   certificates_issued: number;
@@ -80,6 +81,8 @@ export const useVolunteerReport = (filters: {
   category?: string;
   phase?: string;
   city?: string;
+  from?: string;
+  to?: string;
 }) =>
   useQuery({
     queryKey: ['report-volunteers', filters],
@@ -88,12 +91,16 @@ export const useVolunteerReport = (filters: {
         await api.get<{ data: VolunteerReportRow[] }>('/reports/volunteers', {
           params: {
             q: filters.q || undefined,
+            from: filters.from || undefined,
+            to: filters.to || undefined,
             category: filters.category && filters.category !== 'all' ? filters.category : undefined,
             phase: filters.phase && filters.phase !== 'all' ? filters.phase : undefined,
             city: filters.city && filters.city !== 'all' ? filters.city : undefined,
           },
         })
       ).data.data,
+    // Live search: keep the previous rows on screen while the next load runs.
+    placeholderData: (prev) => prev,
   });
 
 export interface ReportRunRow {
@@ -115,6 +122,38 @@ export const useReportRuns = () =>
   });
 
 /** Export → poll-free: the API generates synchronously and we download the run. */
+// ── Round 60: on-screen preview of any report type ───────────────────────────
+
+export interface ReportPreview {
+  title: string;
+  columns: Array<{ key: string; label: string; align?: 'left' | 'right' }>;
+  total: number;
+  truncated: boolean;
+  data: Array<Record<string, unknown>>;
+}
+
+export const useReportPreview = (
+  type: string,
+  filters: { from?: string; to?: string; year?: string },
+  enabled: boolean,
+) =>
+  useQuery({
+    queryKey: ['report-preview', type, filters],
+    queryFn: async () =>
+      (
+        await api.get<ReportPreview>('/reports/preview', {
+          params: {
+            type,
+            from: filters.from || undefined,
+            to: filters.to || undefined,
+            year: filters.year || undefined,
+          },
+        })
+      ).data,
+    enabled,
+    placeholderData: (prev) => prev,
+  });
+
 export async function exportAndDownload(
   reportType: string,
   format: 'PDF' | 'Excel' | 'CSV',

@@ -1,7 +1,8 @@
-import { Box, Button, Paper, Typography } from '@mui/material';
+import { Box, Button, Paper, Tooltip, Typography } from '@mui/material';
 import { Link as RouterLink } from 'react-router-dom';
+import { useState } from 'react';
 import { openCertificate, useMyCertificates } from '@/api/recognition';
-import { EmptyState, PageShell } from '@/components';
+import { CertificatePreviewDialog, EmptyState, PageShell } from '@/components';
 import { tokens } from '@/theme';
 
 function fmtDate(iso: string | null): string {
@@ -15,12 +16,13 @@ function fmtDate(iso: string | null): string {
 
 /** The volunteer's wallet — every issued certificate, downloadable any time. */
 export function MyCertificates() {
+  const [previewId, setPreviewId] = useState<string | null>(null);
   const { data, isLoading } = useMyCertificates();
 
   return (
     <PageShell
       title="My Certificates"
-      description="One certificate per programme, with your hours summed across every session you attended. Each was also emailed to you when it was issued."
+      description="One certificate per program, with your hours summed across every session you attended. Each was also emailed to you when it was issued."
       maxWidth="lg"
     >
       {!isLoading && data?.length === 0 && (
@@ -51,24 +53,34 @@ export function MyCertificates() {
             <Box sx={{ display: 'flex', justifyContent: 'space-between', alignItems: 'flex-start' }}>
               <Box>
                 <Typography variant="overline" sx={{ color: tokens.accentStrong }}>
-                  {cert.certType === 'corporate' ? 'Corporate appreciation' : 'Certificate of appreciation'}
+                  {cert.kind === 'custom'
+                    ? 'Personal appreciation'
+                    : cert.certType === 'corporate'
+                      ? 'Corporate appreciation'
+                      : 'Certificate of appreciation'}
                 </Typography>
                 <Typography variant="h5" sx={{ lineHeight: 1.25 }}>
-                  {cert.programName}
+                  {cert.kind === 'custom' ? 'From Parinaam Foundation' : cert.programName}
                 </Typography>
               </Box>
               <Typography sx={{ fontSize: '1.8rem' }}>🏆</Typography>
             </Box>
 
             <Typography sx={{ fontSize: '0.9rem', color: 'text.secondary' }}>
-              <strong>{cert.hours} hours</strong> across {cert.eventsAttended} session(s)
-              {cert.periodStart && (
+              {cert.kind === 'custom' ? (
+                <>A personal note of appreciation from the Parinaam team.</>
+              ) : (
                 <>
-                  {' · '}
-                  {fmtDate(cert.periodStart)}
-                  {cert.periodEnd && cert.periodEnd !== cert.periodStart
-                    ? ` – ${fmtDate(cert.periodEnd)}`
-                    : ''}
+                  <strong>{cert.hours} hours</strong> across {cert.eventsAttended} session(s)
+                  {cert.periodStart && (
+                    <>
+                      {' · '}
+                      {fmtDate(cert.periodStart)}
+                      {cert.periodEnd && cert.periodEnd !== cert.periodStart
+                        ? ` – ${fmtDate(cert.periodEnd)}`
+                        : ''}
+                    </>
+                  )}
                 </>
               )}
             </Typography>
@@ -85,13 +97,24 @@ export function MyCertificates() {
               <Typography sx={{ fontSize: '0.78rem', color: 'text.secondary' }}>
                 {cert.certificateNumber} · issued {fmtDate(cert.issuedAt)}
               </Typography>
-              <Button size="small" variant="pill" sx={{ px: 1.75, py: 0.5 }} onClick={() => void openCertificate(cert.id)}>
-                ⬇ Download PDF
-              </Button>
+              <Box sx={{ display: 'flex', gap: 0.75 }}>
+                <Tooltip title="View your certificate here without downloading it">
+                  <Button size="small" variant="pillOutlined" sx={{ px: 1.5, py: 0.5 }} onClick={() => setPreviewId(cert.id)}>
+                    👁 Preview
+                  </Button>
+                </Tooltip>
+                <Tooltip title="Save the certificate PDF to your device">
+                  <Button size="small" variant="pill" sx={{ px: 1.75, py: 0.5 }} onClick={() => void openCertificate(cert.id)}>
+                    ⬇ Download PDF
+                  </Button>
+                </Tooltip>
+              </Box>
             </Box>
           </Paper>
         ))}
       </Box>
+
+      <CertificatePreviewDialog certificateId={previewId} onClose={() => setPreviewId(null)} />
     </PageShell>
   );
 }

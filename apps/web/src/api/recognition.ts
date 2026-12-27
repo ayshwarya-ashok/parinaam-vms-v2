@@ -44,11 +44,14 @@ export const useCertificateCandidates = (filters: {
           },
         })
       ).data.data,
+    // Live search: keep the previous rows on screen while the next load runs.
+    placeholderData: (prev) => prev,
   });
 
 export interface MyCertificate {
   id: string;
   certificateNumber: string;
+  kind: 'program' | 'custom';
   programName: string;
   hours: string;
   eventsAttended: number;
@@ -70,13 +73,51 @@ export const useMyCertificates = () =>
  * (<volunteerId>-<certificateNumber>.pdf); we save under that rather than
  * window.open()ing the blob, which would name the file after a browser GUID.
  */
-export async function openCertificate(id: string): Promise<void> {
+export async function fetchCertificateBlob(id: string): Promise<{ blob: Blob; filename: string }> {
   const res = await api.get(`/certificates/${id}/download`, { responseType: 'blob' });
-
   const disposition = String(res.headers['content-disposition'] ?? '');
   const filename = /filename="?([^";]+)"?/.exec(disposition)?.[1] ?? `certificate-${id}.pdf`;
+  return { blob: res.data as Blob, filename };
+}
 
-  const url = URL.createObjectURL(res.data as Blob);
+// ── Custom certificates (Round 48) ───────────────────────────────────────────
+
+export interface VolunteerCertificate {
+  id: string;
+  certificateNumber: string;
+  kind: 'program' | 'custom';
+  programName: string | null;
+  customText: string | null;
+  hours: string;
+  eventsAttended: number;
+  certType: 'individual' | 'corporate';
+  issuedAt: string;
+  resendCount: number;
+}
+
+/** Every certificate issued to one volunteer — staff view. */
+export const useVolunteerCertificates = (volunteerId: string | null) =>
+  useQuery({
+    queryKey: ['certificates', 'volunteer', volunteerId],
+    queryFn: async () =>
+      (await api.get<{ data: VolunteerCertificate[] }>(`/certificates/volunteer/${volunteerId}`)).data.data,
+    enabled: !!volunteerId,
+  });
+
+/** Watermarked render of the custom certificate — nothing stored server-side. */
+export async function fetchCustomPreviewBlob(volunteerId: string, content: string): Promise<Blob> {
+  const res = await api.post(
+    '/certificates/custom/preview',
+    { volunteerId, content },
+    { responseType: 'blob' },
+  );
+  return res.data as Blob;
+}
+
+export async function openCertificate(id: string): Promise<void> {
+  const { blob, filename } = await fetchCertificateBlob(id);
+
+  const url = URL.createObjectURL(blob);
   const link = document.createElement('a');
   link.href = url;
   link.download = filename;
@@ -158,14 +199,45 @@ export interface AdminFeedbackRow {
   comments: string | null;
   is_published_testimonial: boolean;
   submitted_at: string;
+  is_anonymous: boolean;
   volunteer_name: string;
   event_name: string;
-  event_date: string;
+  /** NULL on anonymous submissions — they concern no single session. */
+  event_date: string | null;
   program_id: string;
   program_name: string;
   issues: string[];
   improvements: string[];
+  photo_count: number;
 }
+
+export interface FeedbackPhoto {
+  id: string;
+  url: string;
+  fullUrl: string;
+}
+
+/**
+ * The API signs photo URLs against its public host, but the app serves from
+ * one origin (Caddy/Vite proxy) and helmet's Cross-Origin-Resource-Policy
+ * blocks cross-origin images. The signature covers only path+expiry, so the
+ * same signed query is valid through the app's own /api base — rewrite to it.
+ */
+function sameOriginSigned(url: string): string {
+  const query = url.split('/files/signed')[1] ?? '';
+  return `${api.defaults.baseURL}/files/signed${query}`;
+}
+
+/** Photos attached to one submission — staff detail drawer (Round 52). */
+export const useFeedbackPhotos = (feedbackId: string | null) =>
+  useQuery({
+    queryKey: ['feedback', 'photos', feedbackId],
+    queryFn: async () => {
+      const rows = (await api.get<{ data: FeedbackPhoto[] }>(`/feedback/${feedbackId}/photos`)).data.data;
+      return rows.map((p) => ({ ...p, url: sameOriginSigned(p.url), fullUrl: sameOriginSigned(p.fullUrl) }));
+    },
+    enabled: !!feedbackId,
+  });
 
 export const useAdminFeedback = (filters: { programId?: string; rating?: string }) =>
   useQuery({

@@ -14,7 +14,10 @@ export interface SessionRow {
   city: string | null;
   type: 'In person' | 'Online';
   skillRequired: string | null;
-  status: 'draft' | 'upcoming' | 'completed' | 'cancelled';
+  status: 'draft' | 'upcoming' | 'inprogress' | 'completed' | 'cancelled';
+  cancelReason: string | null;
+  /** Cancelled because its activity/program was deleted — shown as "deleted". */
+  isDeleted: boolean;
   program: { id: string; name: string };
   activity: { id: string; name: string };
   coordinatorName: string;
@@ -23,6 +26,8 @@ export interface SessionRow {
   prereqsMet: boolean | null;
   myState: 'enrolled' | 'waitlisted' | 'none';
   waitlistPosition: number | null;
+  myAttendance: 'present' | 'absent' | null;
+  myHours: number | null;
   conflict: { name: string; startTime: string } | null;
 }
 
@@ -52,6 +57,8 @@ export interface MyEnrollments {
     duration_hours: string;
     location: string | null;
     event_status: string;
+    cancel_reason: string | null;
+    event_deleted: boolean;
     program_name: string;
     promoted_from_waitlist: boolean;
   }>;
@@ -72,6 +79,8 @@ export const useSessions = (params: Record<string, string | undefined>) =>
     queryKey: ['sessions', params],
     queryFn: async () =>
       (await api.get<{ data: SessionRow[] }>('/events', { params })).data.data,
+    // Live search: keep the previous rows on screen while the next load runs.
+    placeholderData: (prev) => prev,
   });
 
 export const useSession = (id: string | undefined) =>
@@ -80,6 +89,7 @@ export const useSession = (id: string | undefined) =>
     queryFn: async () => (await api.get<SessionDetail>(`/events/${id}`)).data,
     enabled: !!id,
   });
+
 
 export const useMyEnrollments = () =>
   useQuery({

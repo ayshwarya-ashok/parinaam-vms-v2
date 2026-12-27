@@ -4,7 +4,7 @@ Every outbound email in Parinaam VMS is delivered by n8n. The API never talks to
 
 > **Ports.** Inside the Docker network n8n is `n8n:5678` (that is what the API calls). On the
 > **host** the ports are shifted so the legacy stack can coexist: n8n editor
-> **http://localhost:5679**, Mailpit inbox **http://localhost:8026** (SMTP 1026).
+> **http://localhost:5679**, Mailpit inbox **http://localhost:8026/mailpit/** (SMTP 1026).
 
 ## Why
 
@@ -47,7 +47,7 @@ depends on the ack arriving before the delivery callback; do not reorder them.
 {
   "emailLogId": "uuid",
   "templateKey": "attendance_volunteer",
-  "to": "ananya@example.org",
+  "to": "ananya@example.com",
   "subject": "Action required: mark your attendance — Blood Pressure Screening",
   "html": "<!doctype html>…",
   "text": "plain text fallback",
@@ -114,8 +114,8 @@ contract rules you must not break.
 
 Mailpit is the sample mailbox: it accepts everything and delivers nothing onward.
 
-- **Inbox**: http://localhost:8026
-- **API**: `GET http://localhost:8026/api/v1/messages` — assertable JSON, so *"cancelling this
+- **Inbox**: http://localhost:8026/mailpit/
+- **API**: `GET http://localhost:8026/mailpit//api/v1/messages` — assertable JSON, so *"cancelling this
   occurrence produced exactly N messages"* is a real test.
 
 Two smoke tests:
@@ -123,12 +123,12 @@ Two smoke tests:
 ```bash
 # The whole pipeline through the application (recommended):
 curl -X POST http://localhost:3001/api/v1/internal/test-email \
-  -H "Content-Type: application/json" -d '{"to":"smoke@example.org"}'
+  -H "Content-Type: application/json" -d '{"to":"smoke@example.com"}'
 # → appears in Mailpit within seconds; the email_logs row reaches status "sent".
 
 # n8n in isolation — post a signed payload straight at the webhook:
 SECRET=$(grep VMS_WEBHOOK_SECRET .env | cut -d= -f2)
-BODY='{"emailLogId":"00000000-0000-0000-0000-000000000000","templateKey":"smoke_test","to":"ananya@example.org","subject":"Parinaam VMS smoke test","html":"<h1>It works</h1>","fromName":"Parinaam Foundation","fromEmail":"noreply@parinaam.org","callbackUrl":"http://api:3000/api/v1/webhooks/n8n/email-status"}'
+BODY='{"emailLogId":"00000000-0000-0000-0000-000000000000","templateKey":"smoke_test","to":"ananya@example.com","subject":"Parinaam VMS smoke test","html":"<h1>It works</h1>","fromName":"Parinaam Foundation","fromEmail":"noreply@parinaam.org","callbackUrl":"http://api:3000/api/v1/webhooks/n8n/email-status"}'
 SIG=$(printf '%s' "$BODY" | openssl dgst -sha256 -hmac "$SECRET" -r | cut -d' ' -f1)
 curl -X POST http://localhost:5679/webhook/vms-email \
   -H "Content-Type: application/json" -H "X-VMS-Signature: $SIG" -d "$BODY"
@@ -142,9 +142,12 @@ curl -X POST http://localhost:5679/webhook/vms-email \
 | `vms-smtp.credentials.json` | The `VMS SMTP` credential (Mailpit locally) |
 
 The design doc once sketched separate workflows for bulk announcements, attendance reminders
-and scheduled reports. **They were deliberately not built**: all of those became API-side
-sweeps and dispatchers that feed individual messages through this same workflow, keeping one
-delivery path, one signature contract and one execution log.
+and scheduled reports. **They were deliberately not built**: all of those — the pre-session
+sweep (T-7 `session_details` + T-1 `session_reminder`, daily 09:30 IST, admin re-send from
+the session record), the event-driven `welcome_back` (fires on inactive → active), and the
+admin-triggered `corporate_invite` and `sponsor_thank_you` — became API-side sweeps,
+triggers and dispatchers that feed individual messages through this same workflow, keeping
+one delivery path, one signature contract and one execution log.
 
 ## Production notes
 

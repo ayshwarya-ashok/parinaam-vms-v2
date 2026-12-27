@@ -1,7 +1,7 @@
 import { Suspense, lazy } from 'react';
 import { createBrowserRouter } from 'react-router-dom';
 import { AppLayout } from './layouts/AppLayout';
-import { RequireAuth } from './guards';
+import { RequireAdmin, RequireAuth } from './guards';
 import { AdminLogin } from '@/pages/AdminLogin';
 import { Consent } from '@/pages/Consent';
 import { ProfilePage } from '@/pages/Profile';
@@ -13,9 +13,12 @@ import { ProgramDetail } from '@/pages/admin/ProgramDetail';
 import { ProgramForm } from '@/pages/admin/ProgramForm';
 import { ActivityForm } from '@/pages/admin/ActivityForm';
 import { ActivityDetail } from '@/pages/admin/ActivityDetail';
+import { CommunitiesPage } from '@/pages/admin/CommunitiesPage';
+import { CommunityDetail } from '@/pages/admin/CommunityDetail';
 import { ScheduleEventForm } from '@/pages/admin/ScheduleEventForm';
 import { EditEventForm } from '@/pages/admin/EditEventForm';
 import { VolunteerDirectory } from '@/pages/admin/VolunteerDirectory';
+import { StaffProfile } from '@/pages/admin/StaffProfile';
 import { VolunteerDashboard } from '@/pages/volunteer/VolunteerDashboard';
 import { BrowseSessions } from '@/pages/volunteer/BrowseSessions';
 import { SessionDetailPage } from '@/pages/volunteer/SessionDetail';
@@ -27,6 +30,8 @@ import { TrainingForm } from '@/pages/admin/TrainingForm';
 import { AssessmentsPage } from '@/pages/admin/AssessmentsPage';
 import { FieldExecution } from '@/pages/admin/FieldExecution';
 import { SessionRecord } from '@/pages/admin/SessionRecord';
+import { CustomCertificates } from '@/pages/admin/CustomCertificates';
+import { DataTools } from '@/pages/admin/DataTools';
 import { RecognitionHub } from '@/pages/admin/RecognitionHub';
 import { CertificatesAdmin } from '@/pages/admin/CertificatesAdmin';
 import { FeedbackAdmin } from '@/pages/admin/FeedbackAdmin';
@@ -39,6 +44,8 @@ import { MyCertificates } from '@/pages/volunteer/MyCertificates';
 import { FeedbackPage } from '@/pages/volunteer/FeedbackPage';
 import { AttendanceFormPage } from '@/pages/public/AttendanceForm';
 import { CoordinatorReportPage } from '@/pages/public/CoordinatorReport';
+import { FeedbackFormPage } from '@/pages/public/FeedbackForm';
+import { ShareFeedbackPage } from '@/pages/public/ShareFeedback';
 import { Landing } from '@/pages/Landing';
 import { ImpactPage } from '@/pages/public/ImpactPage';
 import { NotFound } from '@/pages/NotFound';
@@ -56,6 +63,7 @@ const volunteerNav = [
 const adminNav = [
   { label: 'Dashboard', to: '/admin/dashboard' },
   { label: 'Programs', to: '/admin/programs' },
+  { label: 'Communities', to: '/admin/communities' },
   { label: 'Calendar', to: '/admin/calendar' },
   { label: 'Trainings', to: '/admin/trainings' },
   { label: 'Volunteers', to: '/admin/volunteers' },
@@ -63,6 +71,10 @@ const adminNav = [
   { label: 'Recognition', to: '/admin/recognition' },
   { label: 'Metrics', to: '/admin/metrics' },
   { label: 'Reports', to: '/admin/reports' },
+  // Round 49 — admin-only AND feature-flagged; AppLayout hides it unless
+  // GET /data-tools/status says the flag is on.
+  { label: 'Data Tools', to: '/admin/data-tools' },
+  { label: 'Profile', to: '/admin/profile' },
 ];
 
 /**
@@ -81,6 +93,9 @@ export const router = createBrowserRouter([
   // Link-token forms — no session, standalone pages.
   { path: '/attendance/:token', element: <AttendanceFormPage /> },
   { path: '/report/:token', element: <CoordinatorReportPage /> },
+  { path: '/feedback/:token', element: <FeedbackFormPage /> },
+  // Round 53 — the standing anonymous form: stable URL, shareable anywhere.
+  { path: '/share-feedback', element: <ShareFeedbackPage /> },
 
   // ── Volunteer ───────────────────────────────────────────────────────────────
   {
@@ -121,7 +136,7 @@ export const router = createBrowserRouter([
   {
     path: '/admin',
     element: (
-      <RequireAuth role="admin">
+      <RequireAuth role={['admin', 'field_coordinator']}>
         <AppLayout variant="admin" nav={adminNav} />
       </RequireAuth>
     ),
@@ -134,25 +149,33 @@ export const router = createBrowserRouter([
         handle: { crumb: 'Programs' },
         children: [
           { index: true, element: <ProgramsList /> },
-          { path: 'new', element: <ProgramForm />, handle: { crumb: 'New' } },
+          { path: 'new', element: <RequireAdmin><ProgramForm /></RequireAdmin>, handle: { crumb: 'New' } },
           { path: ':id', element: <ProgramDetail />, handle: { crumb: 'Program' } },
-          { path: ':id/edit', element: <ProgramForm />, handle: { crumb: 'Edit' } },
-          { path: ':programId/activities/new', element: <ActivityForm />, handle: { crumb: 'Add Activity' } },
+          { path: ':id/edit', element: <RequireAdmin><ProgramForm /></RequireAdmin>, handle: { crumb: 'Edit' } },
+          { path: ':programId/activities/new', element: <RequireAdmin><ActivityForm /></RequireAdmin>, handle: { crumb: 'Add Activity' } },
         ],
       },
       { path: 'activities/:id', element: <ActivityDetail />, handle: { crumb: 'Activity' } },
-      { path: 'activities/:id/edit', element: <ActivityForm />, handle: { crumb: 'Edit Activity' } },
-      { path: 'activities/:activityId/events/new', element: <ScheduleEventForm />, handle: { crumb: 'Schedule' } },
-      { path: 'events/:id/edit', element: <EditEventForm />, handle: { crumb: 'Edit Occurrence' } },
+      { path: 'activities/:id/edit', element: <RequireAdmin><ActivityForm /></RequireAdmin>, handle: { crumb: 'Edit Activity' } },
+      {
+        path: 'communities',
+        handle: { crumb: 'Communities' },
+        children: [
+          { index: true, element: <CommunitiesPage /> },
+          { path: ':id', element: <CommunityDetail />, handle: { crumb: 'Community' } },
+        ],
+      },
+      { path: 'activities/:activityId/events/new', element: <RequireAdmin><ScheduleEventForm /></RequireAdmin>, handle: { crumb: 'Schedule' } },
+      { path: 'events/:id/edit', element: <RequireAdmin><EditEventForm /></RequireAdmin>, handle: { crumb: 'Edit Occurrence' } },
       { path: 'calendar', element: <CalendarPage />, handle: { crumb: 'Calendar' } },
       {
         path: 'trainings',
         handle: { crumb: 'Trainings' },
         children: [
-          { index: true, element: <TrainingsList /> },
-          { path: 'new', element: <TrainingForm />, handle: { crumb: 'New' } },
-          { path: ':id/edit', element: <TrainingForm />, handle: { crumb: 'Edit' } },
-          { path: ':id/assessments', element: <AssessmentsPage />, handle: { crumb: 'Assessments' } },
+          { index: true, element: <RequireAdmin><TrainingsList /></RequireAdmin> },
+          { path: 'new', element: <RequireAdmin><TrainingForm /></RequireAdmin>, handle: { crumb: 'New' } },
+          { path: ':id/edit', element: <RequireAdmin><TrainingForm /></RequireAdmin>, handle: { crumb: 'Edit' } },
+          { path: ':id/assessments', element: <RequireAdmin><AssessmentsPage /></RequireAdmin>, handle: { crumb: 'Assessments' } },
         ],
       },
       {
@@ -169,16 +192,19 @@ export const router = createBrowserRouter([
         children: [
           { index: true, element: <RecognitionHub /> },
           { path: 'certificates', element: <CertificatesAdmin />, handle: { crumb: 'Certificates' } },
+          { path: 'custom-certificates', element: <CustomCertificates />, handle: { crumb: 'Custom certificates' } },
           { path: 'feedback', element: <FeedbackAdmin />, handle: { crumb: 'Feedback' } },
         ],
       },
       { path: 'metrics', element: <Suspense fallback={null}><MetricsDashboard /></Suspense>, handle: { crumb: 'Metrics' } },
+      { path: 'data-tools', element: <RequireAdmin><DataTools /></RequireAdmin>, handle: { crumb: 'Data tools' } },
+      { path: 'profile', element: <StaffProfile />, handle: { crumb: 'Profile' } },
       {
         path: 'reports',
         handle: { crumb: 'Reports' },
         children: [
-          { index: true, element: <ReportsPage /> },
-          { path: 'scheduled', element: <ScheduledReportsPage />, handle: { crumb: 'Automated' } },
+          { index: true, element: <RequireAdmin><ReportsPage /></RequireAdmin> },
+          { path: 'scheduled', element: <RequireAdmin><ScheduledReportsPage /></RequireAdmin>, handle: { crumb: 'Automated' } },
         ],
       },
     ],

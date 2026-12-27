@@ -18,6 +18,7 @@ import { useState } from 'react';
 import { Link as RouterLink, Outlet, useLocation, useMatches, useNavigate } from 'react-router-dom';
 import { Alert } from '@mui/material';
 import { useAuth } from '../auth';
+import { useDataToolsStatus } from '@/api/admin';
 import { BreadcrumbProvider, useBreadcrumbTrail, type Crumb } from '../breadcrumbs';
 
 interface RouteHandle {
@@ -84,6 +85,31 @@ function AppLayoutInner({ variant, nav }: AppLayoutProps) {
   const { logout, user } = useAuth();
   const pendingReview = variant === 'volunteer' && user?.volunteer?.registrationStatus === 'pending';
 
+  // Data Tools (Round 49) is admin-only AND feature-flagged — the item shows
+  // only when the server says DATA_TOOLS_ENABLED is on.
+  const { data: dataTools } = useDataToolsStatus(variant === 'admin' && user?.role === 'admin');
+
+  // Field coordinators share the admin shell minus the admin-only sections.
+  const visibleNav = (
+    user?.role === 'field_coordinator'
+      ? nav.filter(
+          (item) =>
+            item.to !== '/admin/trainings' &&
+            item.to !== '/admin/reports' &&
+            item.to !== '/admin/data-tools',
+        )
+      : nav
+  ).filter((item) => item.to !== '/admin/data-tools' || dataTools?.enabled === true);
+
+  // Password-expiry warning (volunteers and field coordinators; admins never
+  // expire). Quiet until two weeks out, red inside five days — the guard takes
+  // over entirely once it actually expires.
+  const expiryDays = user?.passwordExpiresAt
+    ? Math.floor((new Date(user.passwordExpiresAt).getTime() - Date.now()) / 86_400_000)
+    : null;
+  const showExpiry = expiryDays !== null && expiryDays <= 14 && !user?.mustChangePassword;
+  const profilePath = variant === 'volunteer' ? '/app/profile' : '/admin/profile';
+
   const handleLogout = async () => {
     await logout();
     navigate('/', { replace: true }); // the public impact page
@@ -137,16 +163,25 @@ function AppLayoutInner({ variant, nav }: AppLayoutProps) {
             />
           </Button>
 
+          {/*
+            Large-screen nav: full-height flat tabs, not pills. Each item spans
+            the bar's height and carries a 3px indicator on the bar's bottom
+            edge — brand yellow when active, a faint white hint sliding in on
+            hover. No backgrounds, no rounded corners: the underline IS the
+            state.
+          */}
           <Box
             sx={{
               display: { xs: 'none', [navBreakpoint]: 'flex' },
-              gap: 0.5,
+              alignSelf: 'stretch',
+              alignItems: 'stretch',
+              gap: 0.25,
               flexWrap: 'nowrap',
               flex: 1,
               minWidth: 0,
             }}
           >
-            {nav.map((item) => {
+            {visibleNav.map((item) => {
               const active = isActive(item.to);
               return (
                 <Button
@@ -158,25 +193,44 @@ function AppLayoutInner({ variant, nav }: AppLayoutProps) {
                   sx={{
                     flexShrink: 0,
                     whiteSpace: 'nowrap',
-                    color: active ? '#fff' : 'rgba(255,255,255,0.72)',
+                    height: '100%',
+                    borderRadius: 0,
+                    px: 1.75,
+                    letterSpacing: '0.01em',
+                    color: active ? '#fff' : 'rgba(255,255,255,0.68)',
                     fontWeight: active ? 700 : 500,
-                    bgcolor: active ? 'rgba(255,255,255,0.16)' : 'transparent',
-                    borderRadius: 999,
-                    px: 1.5,
+                    // The whole section lights up when active — a soft white
+                    // wash over the full-height tab, brightest at the base so
+                    // it reads as one piece with the yellow indicator.
+                    bgcolor: 'transparent',
+                    background: active
+                      ? 'linear-gradient(to bottom, rgba(255,255,255,0.06), rgba(255,255,255,0.14))'
+                      : 'transparent',
                     position: 'relative',
-                    '&::after': active
-                      ? {
-                          content: '""',
-                          position: 'absolute',
-                          left: '28%',
-                          right: '28%',
-                          bottom: 2,
-                          height: 2,
-                          borderRadius: 2,
-                          bgcolor: 'secondary.main',
-                        }
-                      : undefined,
-                    '&:hover': { color: '#fff', bgcolor: 'rgba(255,255,255,0.12)' },
+                    transition: 'color 160ms ease, background 160ms ease',
+                    '&::after': {
+                      content: '""',
+                      position: 'absolute',
+                      left: 0,
+                      right: 0,
+                      bottom: 0,
+                      height: 3,
+                      bgcolor: active ? 'secondary.main' : 'rgba(255,255,255,0.45)',
+                      transform: active ? 'scaleX(1)' : 'scaleX(0)',
+                      transformOrigin: 'center',
+                      transition: 'transform 180ms ease',
+                    },
+                    '&:hover': {
+                      color: '#fff',
+                      background: active
+                        ? 'linear-gradient(to bottom, rgba(255,255,255,0.06), rgba(255,255,255,0.14))'
+                        : 'rgba(255,255,255,0.05)',
+                    },
+                    '&:hover::after': { transform: 'scaleX(1)' },
+                    '@media (prefers-reduced-motion: reduce)': {
+                      transition: 'none',
+                      '&::after': { transition: 'none' },
+                    },
                   }}
                 >
                   {item.label}
@@ -210,13 +264,13 @@ function AppLayoutInner({ variant, nav }: AppLayoutProps) {
         anchor="left"
         open={menuOpen}
         onClose={() => setMenuOpen(false)}
-        PaperProps={{ sx: { width: 260, bgcolor: '#0f2b2d', color: '#fff' } }}
+        PaperProps={{ sx: { width: 260, bgcolor: '#1F2B36', color: '#fff' } }}
       >
         <Box sx={{ px: 2.5, pt: 2.5, pb: 1 }}>
           <Box component="img" src="/parinaam-logo-dark.svg" alt="Parinaam" sx={{ height: 40, display: 'block' }} />
         </Box>
-        <List sx={{ px: 1 }}>
-          {nav.map((item) => {
+        <List sx={{ px: 0 }}>
+          {visibleNav.map((item) => {
             const active = isActive(item.to);
             return (
               <ListItemButton
@@ -226,11 +280,31 @@ function AppLayoutInner({ variant, nav }: AppLayoutProps) {
                 onClick={() => setMenuOpen(false)}
                 aria-current={active ? 'page' : undefined}
                 sx={{
-                  borderRadius: 2,
+                  // Same active language as the app-bar tabs, rotated for a
+                  // vertical list: flat item, a 3px yellow indicator on the
+                  // left edge, and a wash brightest beside it.
+                  borderRadius: 0,
                   mb: 0.25,
+                  px: 2.5, // aligns the labels with the wordmark above
                   color: active ? '#fff' : 'rgba(255,255,255,0.72)',
-                  bgcolor: active ? 'rgba(255,255,255,0.14)' : 'transparent',
-                  '&:hover': { bgcolor: 'rgba(255,255,255,0.10)' },
+                  position: 'relative',
+                  background: active
+                    ? 'linear-gradient(to right, rgba(255,255,255,0.14), rgba(255,255,255,0.06))'
+                    : 'transparent',
+                  '&::before': {
+                    content: '""',
+                    position: 'absolute',
+                    left: 0,
+                    top: 0,
+                    bottom: 0,
+                    width: 3,
+                    bgcolor: active ? 'secondary.main' : 'transparent',
+                  },
+                  '&:hover': {
+                    background: active
+                      ? 'linear-gradient(to right, rgba(255,255,255,0.14), rgba(255,255,255,0.06))'
+                      : 'rgba(255,255,255,0.05)',
+                  },
                 }}
               >
                 <ListItemText
@@ -253,7 +327,7 @@ function AppLayoutInner({ variant, nav }: AppLayoutProps) {
             zIndex: (t) => t.zIndex.appBar - 1,
             bgcolor: 'rgba(251,246,236,0.92)',
             backdropFilter: 'blur(8px)',
-            borderBottom: '1px solid rgba(19,35,37,0.08)',
+            borderBottom: '1px solid rgba(31,43,54,0.08)',
           }}
         >
         <Container maxWidth="xl" sx={{ py: 1.25 }}>
@@ -277,7 +351,27 @@ function AppLayoutInner({ variant, nav }: AppLayoutProps) {
                 <Typography
                   key={`${crumb.label}-${index}`}
                   aria-current="page"
-                  sx={{ fontSize: 'inherit', color: 'text.primary' }}
+                  sx={{
+                    // The nav tabs' active language on a light ground: a soft
+                    // ink wash brightest at the base, under a yellow bar.
+                    fontSize: 'inherit',
+                    color: 'text.primary',
+                    fontWeight: 700,
+                    px: 1,
+                    py: 0.25,
+                    position: 'relative',
+                    background:
+                      'linear-gradient(to bottom, rgba(31,43,54,0.03), rgba(31,43,54,0.08))',
+                    '&::after': {
+                      content: '""',
+                      position: 'absolute',
+                      left: 0,
+                      right: 0,
+                      bottom: 0,
+                      height: 2,
+                      bgcolor: 'secondary.main',
+                    },
+                  }}
                 >
                   {crumb.label}
                 </Typography>
@@ -294,6 +388,30 @@ function AppLayoutInner({ variant, nav }: AppLayoutProps) {
             Your registration is being reviewed by our team. You can explore sessions and complete
             your trainings meanwhile — enrolling opens up once you are approved, and we will email
             you either way.
+          </Alert>
+        </Container>
+      )}
+
+      {showExpiry && user?.passwordExpiresAt && (
+        <Container maxWidth="xl" sx={{ pt: 2 }}>
+          <Alert
+            severity={expiryDays !== null && expiryDays <= 5 ? 'error' : 'warning'}
+            sx={{ borderRadius: 3 }}
+            action={
+              <Link
+                component={RouterLink}
+                to={profilePath}
+                sx={{ fontSize: '0.85rem', fontWeight: 700, alignSelf: 'center', mr: 1 }}
+              >
+                Change it now
+              </Link>
+            }
+          >
+            Your password expires in {expiryDays} day{expiryDays === 1 ? '' : 's'} — on{' '}
+            {new Date(user.passwordExpiresAt).toLocaleDateString('en-IN', {
+              day: 'numeric', month: 'long', year: 'numeric',
+            })}
+            .
           </Alert>
         </Container>
       )}

@@ -64,6 +64,14 @@ export class Volunteer {
   @JoinColumn({ name: 'user_id' })
   user!: User;
 
+  /**
+   * Human-readable identity (VOL-0001, …) for field use. Assigned by the DB
+   * (sequence-backed DEFAULT, V022) so every insert path gets one; the app
+   * never writes it — `insert/update: false` keeps TypeORM's hands off.
+   */
+  @Column({ type: 'varchar', length: 12, insert: false, update: false })
+  code!: string;
+
   @Column({ name: 'first_name', type: 'varchar', length: 100 })
   firstName!: string;
 
@@ -73,8 +81,9 @@ export class Volunteer {
   @Column({ type: 'enum', enumName: 'gender_type', enum: ['Female', 'Male', 'Non-binary', 'Prefer not to say'], nullable: true })
   gender!: Gender | null;
 
-  @Column({ name: 'date_of_birth', type: 'date', nullable: true })
-  dateOfBirth!: string | null;
+  /** Under 18 / 18-25 / 26-35 / 36-45 / 46-60 / 60+ — never a birth date (V021). */
+  @Column({ name: 'age_group', type: 'varchar', length: 20, nullable: true })
+  ageGroup!: string | null;
 
   @Column({ type: 'varchar', length: 100, nullable: true })
   city!: string | null;
@@ -87,6 +96,14 @@ export class Volunteer {
 
   @Column({ type: 'enum', enumName: 'volunteer_category', enum: ['Individual', 'CSR'], default: 'Individual' })
   category!: VolunteerCategory;
+
+  /** Individual-only refinement — 'Student' is the only value (V018). */
+  @Column({ name: 'sub_category', type: 'varchar', length: 30, nullable: true })
+  subCategory!: 'Student' | null;
+
+  /** The student's institution — a reference_values INSTITUTION label, denormalized. */
+  @Column({ type: 'varchar', length: 255, nullable: true })
+  institution!: string | null;
 
   @Column({ name: 'organization_id', type: 'uuid', nullable: true })
   organizationId!: string | null;
@@ -103,6 +120,10 @@ export class Volunteer {
 
   @Column({ type: 'varchar', length: 150, nullable: true })
   occupation!: string | null;
+
+  /** "How did you hear about Parinaam?" — the chosen label, optional (V024). */
+  @Column({ name: 'referral_source', type: 'varchar', length: 80, nullable: true })
+  referralSource!: string | null;
 
   /** Comma-joined reference_values codes — see V011. */
   @Column({ type: 'text', nullable: true })

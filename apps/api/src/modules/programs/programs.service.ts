@@ -10,9 +10,11 @@ import {
   ProgramTraining,
 } from '../../database/entities';
 import { AuditService } from '../audit/audit.service';
+import { NotificationsService } from '../notifications';
 import {
   CreateActivityDto,
   CreateProgramDto,
+  DeleteCatalogDto,
   DiscontinueDto,
   UpdateActivityDto,
   UpdateProgramDto,
@@ -26,6 +28,7 @@ export class ProgramsService {
     @InjectRepository(Coordinator) private readonly coordinators: Repository<Coordinator>,
     private readonly dataSource: DataSource,
     private readonly audit: AuditService,
+    private readonly notifications: NotificationsService,
   ) {}
 
   // ── Programs ─────────────────────────────────────────────────────────────
@@ -42,11 +45,13 @@ export class ProgramsService {
     const rows = await qb.getMany();
     if (rows.length === 0) return { data: [] };
 
-    // One aggregate query for the per-programme counts the list cards show.
+    // One aggregate query for the per-program counts the list cards show.
     const stats = await this.dataSource.query(
       `SELECT a.program_id,
               COUNT(DISTINCT a.id) FILTER (WHERE a.status = 'active')::int AS active_activities,
               COUNT(e.id) FILTER (WHERE e.status = 'upcoming')::int       AS upcoming_events,
+              COUNT(e.id) FILTER (WHERE e.status = 'inprogress')::int     AS inprogress_events,
+              COUNT(e.id) FILTER (WHERE e.status = 'completed')::int      AS completed_events,
               MIN(e.date) FILTER (WHERE e.status = 'upcoming' AND e.date >= CURRENT_DATE) AS next_event_date
        FROM activities a
        LEFT JOIN events e ON e.activity_id = a.id
@@ -70,6 +75,8 @@ export class ProgramsService {
           : null,
         activeActivities: Number(byProgram.get(p.id)?.active_activities ?? 0),
         upcomingEvents: Number(byProgram.get(p.id)?.upcoming_events ?? 0),
+        inprogressEvents: Number(byProgram.get(p.id)?.inprogress_events ?? 0),
+        completedEvents: Number(byProgram.get(p.id)?.completed_events ?? 0),
         nextEventDate: byProgram.get(p.id)?.next_event_date ?? null,
         createdAt: p.createdAt,
       })),
@@ -86,9 +93,10 @@ export class ProgramsService {
     const activities = await this.dataSource.query(
       `SELECT a.id, a.code, a.name, a.description, a.type, a.skill_required,
               a.default_duration_hours, a.default_max_slots, a.default_location,
-              a.status, a.sort_order, a.discontinue_reason,
-              COUNT(e.id) FILTER (WHERE e.status = 'upcoming')::int  AS upcoming_events,
-              COUNT(e.id) FILTER (WHERE e.status = 'completed')::int AS completed_events
+              a.status, a.sort_order, a.discontinue_reason, a.delete_reason,
+              COUNT(e.id) FILTER (WHERE e.status = 'upcoming')::int   AS upcoming_events,
+              COUNT(e.id) FILTER (WHERE e.status = 'inprogress')::int AS inprogress_events,
+              COUNT(e.id) FILTER (WHERE e.status = 'completed')::int  AS completed_events
        FROM activities a
        LEFT JOIN events e ON e.activity_id = a.id
        WHERE a.program_id = $1
@@ -107,13 +115,23 @@ export class ProgramsService {
     return { ...program, activities, trainings };
   }
 
+  /** Friendly cross-field check — the DB CHECK is the backstop. */
+  private assertWindow(startDate?: string | null, endDate?: string | null) {
+    if (startDate && endDate && endDate < startDate) {
+      throw new BusinessException('TIMES_REQUIRED', 'The end date is before the start date.', 400);
+    }
+  }
+
   async create(principal: AuthPrincipal, dto: CreateProgramDto) {
+    this.assertWindow(dto.startDate, dto.endDate);
     const code = await this.nextCode();
     const program = await this.programs.save(
       this.programs.create({
         code,
         name: dto.name,
-        description: dto.description ?? null,
+        description: dto.description,
+        startDate: dto.startDate ?? null,
+        endDate: dto.endDate ?? null,
         defaultCoordinatorId: dto.defaultCoordinatorId ?? null,
         status: 'draft',
         createdBy: principal.sub,
@@ -125,12 +143,27 @@ export class ProgramsService {
     return this.detail(program.id);
   }
 
+  /** 'deleted' is terminal: nothing about a deleted record may change again. */
+  private assertNotDeleted(status: string, what: 'program' | 'activity') {
+    if (status === 'deleted') {
+      throw new BusinessException(
+        'CATALOG_DELETED',
+        `This ${what} has been deleted — deletion is permanent and it can no longer be changed.`,
+        409,
+      );
+    }
+  }
+
   async update(id: string, dto: UpdateProgramDto) {
     const program = await this.programs.findOneBy({ id });
     if (!program) throw new NotFoundException('Program not found');
+    this.assertNotDeleted(program.status, 'program');
+    this.assertWindow(dto.startDate ?? program.startDate, dto.endDate ?? program.endDate);
     Object.assign(program, {
       ...(dto.name !== undefined && { name: dto.name }),
       ...(dto.description !== undefined && { description: dto.description }),
+      ...(dto.startDate !== undefined && { startDate: dto.startDate || null }),
+      ...(dto.endDate !== undefined && { endDate: dto.endDate || null }),
       ...(dto.defaultCoordinatorId !== undefined && {
         defaultCoordinatorId: dto.defaultCoordinatorId,
       }),
@@ -142,6 +175,7 @@ export class ProgramsService {
   async publish(id: string) {
     const program = await this.programs.findOneBy({ id });
     if (!program) throw new NotFoundException('Program not found');
+    this.assertNotDeleted(program.status, 'program');
     if (program.status === 'discontinued') {
       throw new BusinessException(
         'PROGRAM_DISCONTINUED',
@@ -154,7 +188,7 @@ export class ProgramsService {
   }
 
   /**
-   * BR-17: blocks new enrollment on every occurrence beneath the programme —
+   * BR-17: blocks new enrollment on every occurrence beneath the program —
    * via fn_is_event_enrollable — without cancelling anything or deleting
    * history. Cancelling scheduled occurrences stays a separate, explicit act
    * because it emails people (open question O1).
@@ -162,6 +196,7 @@ export class ProgramsService {
   async discontinue(principal: AuthPrincipal, id: string, dto: DiscontinueDto) {
     const program = await this.programs.findOneBy({ id });
     if (!program) throw new NotFoundException('Program not found');
+    this.assertNotDeleted(program.status, 'program');
 
     program.status = 'discontinued';
     program.discontinuedAt = new Date();
@@ -188,9 +223,127 @@ export class ProgramsService {
     return { ...(await this.detail(id)), upcomingEventsBlocked: Number(count) };
   }
 
+  /**
+   * Terminal delete (Round 36). Deliberately a SOFT delete under a hard-delete
+   * contract: the row stays (a real row delete would cascade through events
+   * and corrupt every report and certificate beneath it), but the status is
+   * irreversible — no reactivation path exists, and every mutation refuses.
+   * Enrollment under it is blocked by BR-17 with no further change.
+   */
+  async deleteProgram(principal: AuthPrincipal, id: string, dto: DeleteCatalogDto) {
+    const program = await this.programs.findOneBy({ id });
+    if (!program) throw new NotFoundException('Program not found');
+    this.assertNotDeleted(program.status, 'program');
+
+    program.status = 'deleted';
+    program.deletedAt = new Date();
+    program.deletedBy = principal.sub;
+    program.deleteReason = dto.reason;
+    await this.programs.save(program);
+
+    // The activities beneath it share the fate: a deleted program's activities
+    // are each marked deleted too, carrying the same reason.
+    await this.dataSource.query(
+      `UPDATE activities
+       SET status = 'deleted', deleted_at = now(), deleted_by = $2,
+           delete_reason = COALESCE(delete_reason, $3)
+       WHERE program_id = $1 AND status <> 'deleted'`,
+      [id, principal.sub, `Program deleted: ${dto.reason}`],
+    );
+
+    // …and so do the not-yet-completed sessions: cancelled with the reason on
+    // record. Round 57 reverses the earlier no-email stance: every enrolled
+    // and waitlisted volunteer on those sessions is told immediately, exactly
+    // like the per-session cancel (BR-07).
+    // (TypeORM returns [rows, affected] for UPDATE … RETURNING on postgres.)
+    const [cancelledRows] = await this.dataSource.query(
+      `UPDATE events e SET status = 'cancelled', cancelled_at = now(), cancelled_by = $2,
+              cancel_reason = $3
+       FROM activities a
+       WHERE a.id = e.activity_id AND a.program_id = $1
+         AND e.status IN ('draft', 'upcoming', 'inprogress')
+       RETURNING e.id`,
+      [id, principal.sub, `Program deleted: ${dto.reason}`],
+    );
+    const sessionsCancelled = Array.isArray(cancelledRows) ? cancelledRows.length : 0;
+    const notified = await this.notifyCancelledSessions(
+      (cancelledRows as Array<{ id: string }>).map((r) => r.id),
+      dto.reason,
+    );
+
+    await this.audit.record(principal, {
+      action: 'program.deleted',
+      entity: 'programs',
+      entityId: id,
+      after: { reason: dto.reason, sessionsCancelled, notified },
+    });
+
+    return { deleted: true, sessionsCancelled, notified };
+  }
+
+  /**
+   * Round 57 — a catalog delete that cancels sessions notifies the people on
+   * them, immediately and through the same template the per-session cancel
+   * uses. Enrolled AND waitlisted, one email per volunteer per session. A
+   * notification failure never un-deletes the catalog.
+   */
+  private async notifyCancelledSessions(eventIds: string[], reason: string): Promise<number> {
+    if (eventIds.length === 0) return 0;
+    const fmt = (iso: string) =>
+      new Date(`${String(iso).slice(0, 10)}T00:00:00`).toLocaleDateString('en-IN', {
+        day: 'numeric', month: 'long', year: 'numeric',
+      });
+
+    const recipients: Array<{
+      event_id: string; display_name: string; date: string; program_id: string;
+      volunteer_id: string; email: string; first_name: string;
+    }> = await this.dataSource.query(
+      `SELECT e.id AS event_id, COALESCE(e.name, a.name) AS display_name, e.date,
+              a.program_id, v.id AS volunteer_id, u.email, v.first_name
+       FROM events e
+       JOIN activities a ON a.id = e.activity_id
+       JOIN event_enrollments en ON en.event_id = e.id AND en.status = 'enrolled'
+       JOIN volunteers v ON v.id = en.volunteer_id
+       JOIN users u ON u.id = v.user_id
+       WHERE e.id = ANY($1::uuid[])
+       UNION
+       SELECT e.id, COALESCE(e.name, a.name), e.date, a.program_id, v.id, u.email, v.first_name
+       FROM events e
+       JOIN activities a ON a.id = e.activity_id
+       JOIN waitlist_entries w ON w.event_id = e.id
+       JOIN volunteers v ON v.id = w.volunteer_id
+       JOIN users u ON u.id = v.user_id
+       WHERE e.id = ANY($1::uuid[])`,
+      [eventIds],
+    );
+
+    let notified = 0;
+    for (const r of recipients) {
+      await this.notifications
+        .queueEmail({
+          templateKey: 'event_cancelled',
+          to: r.email,
+          recipientType: 'volunteer',
+          volunteerId: r.volunteer_id,
+          eventId: r.event_id,
+          programId: r.program_id,
+          context: {
+            firstName: r.first_name,
+            eventName: r.display_name,
+            eventDate: fmt(r.date),
+            reason,
+          },
+        })
+        .then(() => { notified += 1; })
+        .catch(() => undefined);
+    }
+    return notified;
+  }
+
   async reactivate(principal: AuthPrincipal, id: string) {
     const program = await this.programs.findOneBy({ id });
     if (!program) throw new NotFoundException('Program not found');
+    this.assertNotDeleted(program.status, 'program');
     program.status = 'active';
     program.discontinuedAt = null;
     program.discontinuedBy = null;
@@ -235,9 +388,12 @@ export class ProgramsService {
   async createActivity(principal: AuthPrincipal, programId: string, dto: CreateActivityDto) {
     const program = await this.programs.findOneBy({ id: programId });
     if (!program) throw new NotFoundException('Program not found');
+    this.assertWindow(dto.startDate, dto.endDate);
 
+    // Max existing suffix + 1 (a row count collides after any deletion).
     const [{ n }] = await this.dataSource.query(
-      'SELECT COUNT(*)::int AS n FROM activities',
+      `SELECT COALESCE(MAX((regexp_match(code, '(\\d+)$'))[1]::int), 0) AS n
+       FROM activities WHERE code ~ '\\d+$'`,
     );
     const activity = await this.activities.save(
       this.activities.create({
@@ -251,7 +407,9 @@ export class ProgramsService {
         defaultDurationHours:
           dto.defaultDurationHours !== undefined ? String(dto.defaultDurationHours) : null,
         defaultMaxSlots: dto.defaultMaxSlots ?? null,
-        defaultLocation: dto.defaultLocation ?? null,
+        defaultLocation: dto.defaultLocation,
+        startDate: dto.startDate ?? null,
+        endDate: dto.endDate ?? null,
         createdBy: principal.sub,
       }),
     );
@@ -299,9 +457,13 @@ export class ProgramsService {
   async updateActivity(id: string, dto: UpdateActivityDto) {
     const activity = await this.activities.findOneBy({ id });
     if (!activity) throw new NotFoundException('Activity not found');
+    this.assertNotDeleted(activity.status, 'activity');
+    this.assertWindow(dto.startDate ?? activity.startDate, dto.endDate ?? activity.endDate);
     Object.assign(activity, {
       ...(dto.name !== undefined && { name: dto.name }),
       ...(dto.description !== undefined && { description: dto.description }),
+      ...(dto.startDate !== undefined && { startDate: dto.startDate || null }),
+      ...(dto.endDate !== undefined && { endDate: dto.endDate || null }),
       ...(dto.type !== undefined && { type: dto.type }),
       ...(dto.outcome !== undefined && { outcome: dto.outcome }),
       ...(dto.skillRequired !== undefined && { skillRequired: dto.skillRequired }),
@@ -320,6 +482,7 @@ export class ProgramsService {
   async discontinueActivity(principal: AuthPrincipal, id: string, dto: DiscontinueDto) {
     const activity = await this.activities.findOneBy({ id });
     if (!activity) throw new NotFoundException('Activity not found');
+    this.assertNotDeleted(activity.status, 'activity');
     activity.status = 'discontinued';
     activity.discontinuedAt = new Date();
     activity.discontinuedBy = principal.sub;
@@ -334,9 +497,48 @@ export class ProgramsService {
     return this.activityDetail(id);
   }
 
+  /** Same terminal delete as deleteProgram, scoped to one activity. */
+  async deleteActivity(principal: AuthPrincipal, id: string, dto: DeleteCatalogDto) {
+    const activity = await this.activities.findOneBy({ id });
+    if (!activity) throw new NotFoundException('Activity not found');
+    this.assertNotDeleted(activity.status, 'activity');
+
+    activity.status = 'deleted';
+    activity.deletedAt = new Date();
+    activity.deletedBy = principal.sub;
+    activity.deleteReason = dto.reason;
+    await this.activities.save(activity);
+
+    // Its not-yet-completed sessions are cancelled with the reason on record
+    // (no emails — the explicit per-session cancel is the flow that notifies).
+    const [cancelledRows] = await this.dataSource.query(
+      `UPDATE events SET status = 'cancelled', cancelled_at = now(), cancelled_by = $2,
+              cancel_reason = $3
+       WHERE activity_id = $1 AND status IN ('draft', 'upcoming', 'inprogress')
+       RETURNING id`,
+      [id, principal.sub, `Activity deleted: ${dto.reason}`],
+    );
+    const sessionsCancelled = Array.isArray(cancelledRows) ? cancelledRows.length : 0;
+    // Round 57: the cascade notifies, same as the program delete.
+    const notified = await this.notifyCancelledSessions(
+      (cancelledRows as Array<{ id: string }>).map((r) => r.id),
+      dto.reason,
+    );
+
+    await this.audit.record(principal, {
+      action: 'activity.deleted',
+      entity: 'activities',
+      entityId: id,
+      after: { reason: dto.reason, sessionsCancelled, notified },
+    });
+
+    return { deleted: true, sessionsCancelled, notified };
+  }
+
   async reactivateActivity(principal: AuthPrincipal, id: string) {
     const activity = await this.activities.findOneBy({ id });
     if (!activity) throw new NotFoundException('Activity not found');
+    this.assertNotDeleted(activity.status, 'activity');
     activity.status = 'active';
     activity.discontinuedAt = null;
     activity.discontinuedBy = null;
@@ -365,10 +567,15 @@ export class ProgramsService {
 
   // ── Helpers ────────────────────────────────────────────────────────────────
 
+  /**
+   * Next code = highest existing numeric suffix + 1 — NOT a row count. A count
+   * collides with a surviving code the moment any row is ever deleted.
+   */
   private async nextCode(): Promise<string> {
     const year = new Date().getFullYear();
     const [{ n }] = await this.dataSource.query(
-      'SELECT COUNT(*)::int AS n FROM programs',
+      `SELECT COALESCE(MAX((regexp_match(code, '(\\d+)$'))[1]::int), 0) AS n
+       FROM programs WHERE code ~ '\\d+$'`,
     );
     return `PRG-${year}-${String(Number(n) + 1).padStart(3, '0')}`;
   }
